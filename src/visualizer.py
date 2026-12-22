@@ -12,13 +12,13 @@ The renderer is split in two so frames can be drawn in parallel (src/render.py):
   draw_frame(t, state)  pure function of (t, state); safe in any process
 """
 
-import colorsys
 import math
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from src.config import FONT_DIR, FPS, HEIGHT, MARGIN, WIDTH
+from src.palette import build_palette, ints as _ints, mix as _mix
 
 SS = 2                      # line art and sphere are drawn at 2x, then reduced
 SPHERE_R = 250              # px at zoom 1
@@ -34,47 +34,6 @@ DROP_SHOTS = [(1.12, 1200, 430, 0.3), (1.42, 1330, 345, -0.5), (0.86, 1090, 410,
 
 
 # ── Colour ───────────────────────────────────────────────────
-
-def _mix(a, b, t):
-    return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
-
-
-def _ints(c):
-    return tuple(int(min(max(v, 0), 255) + 0.5) for v in c)
-
-
-def _hsv(c, s_mul=1.0, v=None):
-    h, s, val = colorsys.rgb_to_hsv(*(x / 255 for x in c))
-    return tuple(x * 255 for x in colorsys.hsv_to_rgb(h, min(s * s_mul, 1), val if v is None else v))
-
-
-def _cooler(c, amount=0.09):
-    """Shift a hue toward blue-violet: dark warm hues go muddy brown otherwise."""
-    h, s, v = colorsys.rgb_to_hsv(*(x / 255 for x in c))
-    gap = (0.72 - h + 0.5) % 1 - 0.5
-    h += math.copysign(min(abs(gap), amount), gap)
-    return tuple(x * 255 for x in colorsys.hsv_to_rgb(h % 1, s, v))
-
-
-def build_palette(scheme):
-    """Light ("calm") and dark ("drop") colours derived from one scheme."""
-    ac, sec = scheme["accent"], scheme["secondary"]
-    hot, hot2 = _hsv(ac, 1.0, 1.0), _hsv(sec, 1.0, 0.98)
-    return {
-        "bg":    (_mix((255, 255, 255), ac, 0.05), _hsv(ac, 0.9, 0.055)),
-        "blob1": (_mix((255, 255, 255), hot, 0.42), _mix((0, 0, 0), hot, 0.44)),
-        "blob2": (_mix((255, 255, 255), hot2, 0.36), _mix((0, 0, 0), _cooler(hot), 0.36)),
-        "line":  (ac, _mix(hot, (255, 255, 255), 0.22)),
-        "text":  (_hsv(ac, 0.75, 0.13), (255, 255, 255)),
-        "core":  (_mix(hot, (255, 255, 255), 0.25), _mix(hot, (255, 255, 255), 0.72)),
-        "halo":  (_mix(hot, (255, 255, 255), 0.25), hot),
-        # facet ramp: shadow → body → highlight
-        "lo":    (_mix(ac, (0, 0, 0), 0.32), _mix((0, 0, 0), hot, 0.2)),
-        "mid":   (_mix(ac, (255, 255, 255), 0.08), _mix((0, 0, 0), hot, 0.80)),
-        "hi":    (_mix(ac, (255, 255, 255), 0.86), _mix(hot, (255, 255, 255), 0.62)),
-        "rim":   (hot2, hot2),
-    }
-
 
 # ── Geometry ─────────────────────────────────────────────────
 
