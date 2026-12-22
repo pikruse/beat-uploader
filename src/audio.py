@@ -7,45 +7,21 @@ class AudioAnalyzer:
     def __init__(self, audio_path, fps, duration_limit=None):
         self.fps = fps
 
-        # Decode once: stereo for VU meters, mono mixdown for analysis
-        y_st, self.sr = librosa.load(audio_path, sr=22050, mono=False)
-        if y_st.ndim == 1:
-            y_st = np.vstack((y_st, y_st))
-        self.y_stereo = y_st
-        self.y = librosa.to_mono(y_st)
-
+        self.y, self.sr = librosa.load(audio_path, sr=22050, mono=True)
         self.duration = librosa.get_duration(y=self.y, sr=self.sr)
         if duration_limit:
             self.duration = min(self.duration, duration_limit)
 
-        # ── 1. Kick / Onset Detection ──
-        y_harm, y_perc = librosa.effects.hpss(self.y)
-        onset_env = librosa.onset.onset_strength(y=y_perc, sr=self.sr)
+        # ── Spectrum (one STFT hop per video frame) ──
+        self.D = np.abs(librosa.stft(self.y, n_fft=2048, hop_length=int(self.sr / fps)))
 
-        total_frames = int(self.duration * fps) + 10
-        x_old = np.linspace(0, len(onset_env), len(onset_env))
-        x_new = np.linspace(0, len(onset_env), total_frames)
-        self.kick_data = np.interp(x_new, x_old, onset_env)
-        if np.max(self.kick_data) > 0:
-            self.kick_data /= np.max(self.kick_data)
-
-        # ── 2. Spectrum (STFT) ──
-        n_fft = 2048
-        hop_length = int(self.sr / fps)
-        self.D = np.abs(librosa.stft(self.y, n_fft=n_fft, hop_length=hop_length))
-        self.D_db = librosa.amplitude_to_db(self.D, ref=np.max)
-        self.D_db = (self.D_db + 80) / 80
-        self.D_db[self.D_db < 0] = 0
-
-        # ── 3. Dense Waveform ──
-        self.waveform_dense = self.y
-
-        # ── 4. BPM Detection ──
+        # ── BPM ──
         tempo, _ = librosa.beat.beat_track(y=self.y, sr=self.sr)
         # tempo can be an ndarray in newer librosa; grab scalar
         self.bpm = float(np.atleast_1d(tempo)[0])
 
-        # ── 5. Key Detection (Krumhansl-Schmuckler) ──
+        # ── Key (Krumhansl-Schmuckler) ──
+        y_harm = librosa.effects.harmonic(self.y)
         chroma = librosa.feature.chroma_cqt(y=y_harm, sr=self.sr)
         chroma_avg = np.mean(chroma, axis=1)  # 12-bin pitch profile
 
@@ -69,51 +45,88 @@ class AudioAnalyzer:
         self.mode = best_mode  # 'maj' or 'min'
         self.key_label = f"{best_key}{'m' if best_mode == 'min' else ''}"
 
-    # ── Public API ──────────────────────────────────────────
+        self._analyze_structure()
 
-    def get_kick(self, t):
-        idx = int(t * self.fps)
-        if idx < len(self.kick_data):
-            return self.kick_data[idx]
-        return 0.0
+    # ── Song structure (drives the video's scenes) ───────────
 
-    def get_spectrum(self, t):
-        """Lower-frequency spectrum bins (first 100)."""
-        idx = int(t * self.fps)
-        if idx < self.D_db.shape[1]:
-            return self.D_db[:100, idx]
-        return np.zeros(100)
+    N_BANDS = 48
 
-    def get_levels(self, t, window=0.05):
-        """Stereo RMS levels (L, R) normalised to [0, 1]."""
-        s_idx = int(t * self.sr)
-        w_size = int(window * self.sr)
-        s, e = max(0, s_idx - w_size), min(self.y.shape[0], s_idx + w_size)
-        if e <= s:
-            return 0.0, 0.0
-        rms_l = np.sqrt(np.mean(self.y_stereo[0, s:e] ** 2))
-        rms_r = np.sqrt(np.mean(self.y_stereo[1, s:e] ** 2))
-        return min(rms_l * 5, 1.0), min(rms_r * 5, 1.0)
+    def _analyze_structure(self):
+        """Per-frame arrays the visualizer animates from:
 
-    def get_spectrum_bands(self, t, n_bands=50):
-        """Spectrum grouped into *n_bands* log-spaced frequency bands.
-        Uses all STFT bins for full low-end coverage."""
-        idx = int(t * self.fps)
-        if idx >= self.D_db.shape[1]:
-            return np.zeros(n_bands)
-        full = self.D_db[:, idx]
-        n_bins = len(full)
-        band_edges = np.unique(
-            np.concatenate([[0], np.logspace(0, np.log10(n_bins), n_bands).astype(int)])
-        )
-        band_edges = np.clip(band_edges, 0, n_bins)
-        if len(band_edges) < n_bands + 1:
-            band_edges = np.linspace(0, n_bins, n_bands + 1).astype(int)
-        bands = np.zeros(n_bands)
-        for i in range(min(n_bands, len(band_edges) - 1)):
-            s, e = int(band_edges[i]), int(band_edges[i + 1])
-            if e > s:
-                bands[i] = np.max(full[s:e])
-            elif s < n_bins:
-                bands[i] = full[s]
-        return bands
+        bands     (frames, N_BANDS)  log-spaced spectrum, each band scaled to
+                                     its own range so highs move as much as lows
+        kicks     [frame, ...]       low-end hits
+        drop      (frames,)          1 while the bass/drums are in, else 0;
+                                     switches land on a hit
+        bar       frames per 4/4 bar
+        overview  (320,)             loudness across the whole beat
+        """
+        n = int(self.duration * self.fps) + 1
+        freqs = np.linspace(0, self.sr / 2, self.D.shape[0])
+
+        def at_frames(x):                      # STFT hop == one video frame
+            hop_t = int(self.sr / self.fps) / self.sr
+            pos = np.arange(n) / self.fps / hop_t
+            return np.interp(pos, np.arange(x.shape[-1]), x)
+
+        edges = np.geomspace(35, 10000, self.N_BANDS + 1)
+        centers = np.sqrt(edges[:-1] * edges[1:])
+        db = librosa.amplitude_to_db(self.D, ref=np.max)
+        rows = []
+        for lo, hi, mid in zip(edges[:-1], edges[1:], centers):
+            idx = np.flatnonzero((freqs >= lo) & (freqs < hi))
+            if len(idx) == 0:                  # low bands are narrower than a bin
+                idx = [int(np.argmin(np.abs(freqs - mid)))]
+            row = at_frames(db[idx].max(axis=0))
+            p20, p98 = np.percentile(row, (20, 98))
+            rows.append(np.clip((row - p20) / max(p98 - p20, 12.0), 0, 1.15))
+        self.bands = np.array(rows).T.astype(np.float32)
+
+        # Low-end hits: sharp rises in energy below 150 Hz
+        low = at_frames(np.sqrt((self.D[(freqs > 25) & (freqs < 150)] ** 2).sum(axis=0)))
+        low = low / (np.percentile(low, 99) + 1e-9)
+        rise = np.clip(low - np.concatenate(([0, 0], low[:-2])), 0, None)
+        self.kicks, last = [], -99
+        for i in range(1, n - 1):
+            if rise[i] > 0.22 and rise[i] >= rise[i - 1] and rise[i] >= rise[i + 1] \
+                    and i - last >= 0.14 * self.fps:
+                self.kicks.append(i)
+                last = i
+
+        # Drop sections: sustained low end, with hysteresis and an 8 s minimum
+        win = max(3, int(self.fps * 2.5))
+        level = np.convolve(np.pad(low, win // 2, mode="edge"), np.ones(win) / win, "same")
+        level = level[win // 2:win // 2 + n]
+        ref = np.percentile(level, 85) + 1e-9
+        on, state = np.zeros(n), level[0] > 0.5 * ref
+        for i in range(n):
+            state = level[i] > (0.35 if state else 0.55) * ref
+            on[i] = state
+        min_len = int(8 * self.fps)
+        while True:
+            cuts = np.concatenate(([0], np.flatnonzero(np.diff(on)) + 1, [n]))
+            lens = np.diff(cuts).astype(float)
+            lens[0] *= 3.2                     # short intros count: keep from 2.5 s
+            if len(lens) <= 1 or lens.min() >= min_len:
+                break
+            k = int(lens.argmin())
+            on[cuts[k]:cuts[k + 1]] = 1 - on[cuts[k]]
+        self.drop = np.zeros(n)
+        cuts = np.concatenate(([0], np.flatnonzero(np.diff(on)) + 1, [n]))
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            if not on[a]:
+                continue
+            if a > 0 and self.kicks:           # start exactly on a hit
+                near = [k for k in self.kicks if abs(k - a) < 2 * self.fps]
+                strong = [k for k in near if low[k:k + 4].max() > 0.5] or near
+                a = min(strong) if strong else a
+            self.drop[a:b] = 1
+
+        self.bar = 4 * 60 / max(self.bpm, 40) * self.fps
+
+        m = 320
+        env = np.abs(self.y[:int(self.duration * self.sr)])
+        chunks = np.array_split(env, m)
+        rms = np.array([np.sqrt((c ** 2).mean()) if len(c) else 0 for c in chunks])
+        self.overview = np.clip(rms / (np.percentile(rms, 97) + 1e-9), 0, 1) ** 0.9

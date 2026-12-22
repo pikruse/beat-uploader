@@ -5,6 +5,7 @@ frames piped straight into ffmpeg (video + audio muxed in one shot).
 Replaces the old moviepy path, which drew every frame on a single core.
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -21,9 +22,8 @@ class _SlimAudio:
     """Minimal stand-in for AudioAnalyzer carrying only what draw_frame needs,
     so workers don't have to unpickle the full STFT matrices."""
 
-    def __init__(self, waveform_dense, sr):
-        self.waveform_dense = waveform_dense
-        self.sr = sr
+    def __init__(self, overview):
+        self.overview = overview
 
 
 FRAME_BYTES = WIDTH * HEIGHT * 3
@@ -33,10 +33,10 @@ _worker_shm = None
 _worker_slots = None
 
 
-def _init_worker(waveform, sr, meta, verts, edges, scheme, total_duration, shm_name, n_slots):
+def _init_worker(overview, meta, verts, faces, scheme, total_duration, shm_name, n_slots):
     global _worker_renderer, _worker_shm, _worker_slots
     from src.visualizer import VisualizerRenderer
-    _worker_renderer = VisualizerRenderer(_SlimAudio(waveform, sr), meta, verts, edges,
+    _worker_renderer = VisualizerRenderer(_SlimAudio(overview), meta, verts, faces,
                                           scheme, total_duration=total_duration)
     # Frames go into a shared ring buffer instead of being pickled back
     # through a pipe — at 6 MB/frame that copy was the real bottleneck.
@@ -59,6 +59,24 @@ def _ffmpeg_exe():
         if not exe:
             raise RuntimeError("ffmpeg not found — pip install imageio-ffmpeg")
         return exe
+
+
+@contextlib.contextmanager
+def _single_threaded_math():
+    """Workers started inside this block get one BLAS thread each. By default
+    numpy starts one per core in *every* worker, and they spin against each
+    other: 10x+ slower with a full pool."""
+    names = ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+    before = {n: os.environ.get(n) for n in names}
+    os.environ.update({n: "1" for n in names})
+    try:
+        yield
+    finally:
+        for n, v in before.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
 
 
 class RenderCancelled(Exception):
@@ -96,8 +114,17 @@ def _has_encoder(enc):
         return False
 
 
-def render_video(analyzer, meta, verts, edges, scheme, audio_path, output, fps,
-                 workers=None, log=print, progress=None, should_stop=None, encoder=None):
+def _thumbnail_frame(states):
+    """Index of the best still: a hard hit a moment into the first drop
+    (or the hardest hit anywhere if the beat never drops)."""
+    hot = [i for i, s in enumerate(states) if s["heat"] > 0.95]
+    pool = [i for i in hot if hot[0] + 60 <= i <= hot[0] + 600] or hot or range(len(states))
+    return max(pool, key=lambda i: states[i]["punch"])
+
+
+def render_video(analyzer, meta, verts, faces, scheme, audio_path, output, fps,
+                 workers=None, log=print, progress=None, should_stop=None, encoder=None,
+                 thumbnail=None):
     """Render the visualizer for *analyzer* to *output* (mp4, with audio).
 
     workers:     number of drawing processes (default: CPU count - 1).
@@ -105,6 +132,7 @@ def render_video(analyzer, meta, verts, edges, scheme, audio_path, output, fps,
     progress:    optional callable(frac in [0, 1]).
     should_stop: optional callable; returning True aborts the render, kills
                  ffmpeg and the workers, and deletes the partial file.
+    thumbnail:   optional .jpg path for a still to use as the video's thumbnail.
     """
     from src.visualizer import VisualizerRenderer
 
@@ -114,8 +142,11 @@ def render_video(analyzer, meta, verts, edges, scheme, audio_path, output, fps,
 
     # 1. Sequential physics pass — cheap, no drawing, keeps the temporal
     #    smoothing / particle motion identical to single-threaded rendering.
-    seq = VisualizerRenderer(analyzer, meta, verts, edges, scheme, total_duration=dur)
+    seq = VisualizerRenderer(analyzer, meta, verts, faces, scheme, total_duration=dur)
     frame_args = [(i / fps, seq.step_state(i / fps)) for i in range(n_frames)]
+    if thumbnail and n_frames:
+        best = _thumbnail_frame([s for _, s in frame_args])
+        still = seq.draw_thumbnail(*frame_args[best])       # saved once the video is done
 
     # 2. ffmpeg: raw RGB frames on stdin, audio muxed from the source file.
     encoder_name, encoder_args = _pick_encoder(encoder)
@@ -147,9 +178,9 @@ def render_video(analyzer, meta, verts, edges, scheme, audio_path, output, fps,
     try:
         # Leaving the with-block (normally or via an exception) terminates
         # the pool, so cancelled/failed renders don't leave workers behind.
-        with ctx.Pool(
+        with _single_threaded_math(), ctx.Pool(
             workers, initializer=_init_worker,
-            initargs=(analyzer.waveform_dense, analyzer.sr, meta, verts, edges, scheme, dur,
+            initargs=(analyzer.overview, meta, verts, faces, scheme, dur,
                       shm.name, n_slots),
         ) as pool:
             pending = {}
@@ -177,6 +208,8 @@ def render_video(analyzer, meta, verts, edges, scheme, audio_path, output, fps,
         proc.stdin.close()
         if proc.wait() != 0:
             raise RuntimeError(f"ffmpeg failed (code {proc.returncode})")
+        if thumbnail and n_frames:
+            still.save(thumbnail, quality=92)
         ok = True
     except BrokenPipeError:
         proc.wait()

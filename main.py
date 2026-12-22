@@ -18,6 +18,8 @@ import click
 # ── Rendering ──
 @click.option("--scheme", default=None, help="Color scheme name (random if omitted)")
 @click.option("--duration", default=None, type=float, help="Limit audio duration (seconds)")
+@click.option("--prompts/--no-prompts", default=True,
+              help="Short on-screen calls to action (link, comment, subscribe)")
 @click.option("--output", default=None, help="Video output path (default: output/<title>.mp4)")
 @click.option("--workers", default=None, type=int, help="Parallel render workers (default: CPU count - 1)")
 # ── YouTube ──
@@ -29,7 +31,7 @@ import click
 @click.option("--delete-render", is_flag=True, help="Delete the local mp4 after a successful upload")
 @click.option("--skip-youtube", is_flag=True, help="Only render video, skip YouTube upload")
 def main(audio, title, producer, bpm, key, tags, beatstars_url,
-         scheme, duration, output, workers, privacy, publish_at, delete_render, skip_youtube):
+         scheme, duration, prompts, output, workers, privacy, publish_at, delete_render, skip_youtube):
     """Render a beat visualizer and upload it to YouTube."""
     # Imported here (not at module top) so multiprocessing workers spawned
     # during rendering don't re-import librosa / googleapiclient.
@@ -65,6 +67,7 @@ def main(audio, title, producer, bpm, key, tags, beatstars_url,
         skip_youtube=skip_youtube,
         delete_after_upload=delete_render,
         workers=workers,
+        prompts=prompts,
     )
 
 

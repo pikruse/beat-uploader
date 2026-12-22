@@ -2,6 +2,10 @@
 
 Render an audio-reactive visualizer for a beat and upload it to YouTube.
 
+The video follows the song: light and calm in intros and breakdowns, then the
+sphere cracks open on a dark background when the drop hits. Details under
+[The video](#the-video).
+
 ## Setup
 
 ```bash
@@ -139,6 +143,26 @@ Setup (once):
 - Buffer limits: 1 GB per video; on the free plan 600 API calls/day
   (a reel = about 3–5 calls).
 
+## The video
+
+- **Song structure:** intros, drops and breakdowns are found from the low end
+  (`AudioAnalyzer._analyze_structure`). Drops switch the look exactly on a
+  kick, after a short wind-up. The camera changes shot on every section and
+  every 8 bars.
+- **First seconds:** the beat name opens large, then settles bottom-left.
+- **Progress bar:** the whole beat's loudness along the bottom, so viewers can
+  see the next drop coming.
+- **On-screen prompts** (checkbox in the GUI, `--no-prompts` in the CLI), a few
+  seconds each: "Purchase or lease" ~8 s after the first drop (only if the beat
+  has a link), "Who would you hear on this?" in the first breakdown,
+  "Subscribe" for the last 9 s. Beats under 45 s get none. Wording and timing:
+  `_prompts` in `src/pipeline.py`.
+- **Thumbnail:** a drop frame with the beat name as large as it fits, saved
+  next to the mp4 as `.jpg` and set on YouTube after the upload. YouTube only
+  allows custom thumbnails on phone-verified channels
+  (https://www.youtube.com/verify); without that the upload still succeeds and
+  the log says so.
+
 ## CLI
 
 ```bash
@@ -148,33 +172,32 @@ python main.py --audio beat.mp3 --title "TimeTraveller" --tags "trap,dark" \
 
 Useful flags: `--skip-youtube` (render only), `--scheme cyber`, `--duration 30`
 (preview), `--privacy unlisted`, `--workers N`, `--publish-at "2026-11-20 15:00"`
-(schedule, local time), `--delete-render`. BPM and key are auto-detected
+(schedule, local time), `--delete-render`, `--no-prompts`. BPM and key are auto-detected
 unless overridden with `--bpm` / `--key`.
 
 `media_processor.py` is a render-only alias (same as `--skip-youtube`).
 
 ## How rendering works (and why it's fast)
 
-- A sequential "physics" pass computes per-frame smoothing/particle state
-  (cheap, keeps visuals identical to single-threaded rendering).
-- Frames are drawn in parallel across all CPU cores (`src/render.py`) into a
-  shared-memory ring buffer and streamed straight into ffmpeg — no pickling
+- A sequential pass computes the motion for every frame (cheap, no drawing).
+- Frames are drawn in parallel on all but one CPU core (`src/render.py`) into a
+  shared-memory ring buffer and streamed straight into ffmpeg: no pickling
   6 MB frames between processes, no intermediate files, audio muxed in the
-  same pass. The waveform/spectrum fills are numpy, not PIL polygons.
+  same pass. Each worker is held to one math thread; without that they fight
+  over the cores and rendering is ~10x slower.
 - On Macs the video is encoded by the hardware encoder (VideoToolbox, 12
   Mbps — same measured quality as the old x264 crf 23, ~40% larger file),
-  which leaves the CPU to drawing. A 2:40 beat renders in ~55 s (was ~160 s).
-  `BEAT_ENCODER=x264` switches back to the smaller-file CPU encoder (~110 s)
-  if your upload connection is slow; `BEAT_VT_BITRATE=10M` trades a little
+  which leaves the CPU to drawing. A 2:47 beat takes ~2 min in total (M2).
+  `BEAT_ENCODER=x264` switches to the smaller-file but slower CPU encoder if your upload connection is slow; `BEAT_VT_BITRATE=10M` trades a little
   quality for size.
 
 ## Layout
 
 - `src/pipeline.py` — analyze → render → upload, shared by CLI and GUI
-- `src/audio.py` — librosa analysis (onsets, spectrum, BPM, key)
-- `src/visualizer.py` — frame drawing (PIL)
+- `src/audio.py` — librosa analysis (BPM, key, spectrum, kicks, drops)
+- `src/visualizer.py` — motion, frame and thumbnail drawing (PIL)
 - `src/render.py` — parallel rendering + ffmpeg encode
-- `youtube_uploader.py` — YouTube Data API v3 upload
+- `youtube_uploader.py` — YouTube Data API v3 upload + thumbnail
 - `beatstars_uploader.py` — BeatStars Studio automation (Playwright + Chrome)
 - `buffer_uploader.py` — Buffer API: upload a video, schedule Reels / TikToks / Shorts
 - `utils.py` — title/description (SEO) templates

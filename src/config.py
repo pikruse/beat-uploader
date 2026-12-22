@@ -2,15 +2,6 @@
 import os
 import random
 
-# ──────────────────────────────────────────────────────────────
-# NEUTRAL COLORS (shared by all schemes)
-# ──────────────────────────────────────────────────────────────
-FL_BG_DARK = (245, 245, 245)
-FL_PANEL_BG = (255, 255, 255)
-FL_BORDER = (200, 200, 200)
-FL_TEXT_MAIN = (30, 30, 30)
-FL_TEXT_DIM = (100, 100, 100)
-
 # Absolute so rendering works regardless of the process's working directory
 FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "fonts", "oxanium")
@@ -278,31 +269,4 @@ def pick_random_scheme():
 WIDTH = 1920
 HEIGHT = 1080
 FPS = 30
-PADDING = 30
-GAP = 12
-
-# ── Bottom strip: Waveform (left) + VU meters (right) ──
-WAVEFORM_HEIGHT = 140
-WAVEFORM_Y = HEIGHT - PADDING - WAVEFORM_HEIGHT          # 910
-VU_W = 120
-WAVEFORM_W = WIDTH - PADDING * 2 - VU_W - GAP            # 1728
-
-VU_X = PADDING + WAVEFORM_W + GAP                        # 1770
-VU_Y = WAVEFORM_Y                                        # 910
-VU_H = WAVEFORM_HEIGHT                                   # 140
-
-# ── Main area (above bottom strip) ──
-MAIN_H = WAVEFORM_Y - PADDING - GAP                      # 868
-
-# ── Spectrogram panel (left column) ──
-SPEC_W = 150
-SPEC_X = PADDING                                          # 30
-SPEC_Y = PADDING                                          # 30
-SPEC_H = MAIN_H                                          # 868
-
-# ── Sphere area (center-right, main visual) ──
-SPHERE_X = PADDING + SPEC_W + GAP                        # 192
-SPHERE_W = WIDTH - PADDING - SPHERE_X                    # 1698
-SPHERE_Y = PADDING                                       # 30
-SPHERE_H = MAIN_H                                        # 868
-SPHERE_RADIUS = 240
+MARGIN = 76
