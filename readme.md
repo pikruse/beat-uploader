@@ -32,13 +32,17 @@ location. If the app ever fails silently, check
 `~/Library/Logs/BeatUploader.log`, or use **Beat Uploader.command**, which
 launches through Terminal and always has file access.
 
-Either way a local page opens (http://127.0.0.1:8765) where you drag & drop
-beats and fill in each one's title / BPM / producer, **BeatStars link** and
-optional **publish time**. Shared options: tags, privacy, color scheme, a
-default BeatStars link (for beats left blank), and "delete render after
-upload" (on by default — the mp4 is removed once YouTube has it).
+Either way a local page opens (http://127.0.0.1:8765). Drop beats anywhere on
+it, then fill in each one's name / BPM / producers, **BeatStars link** and
+optional **publish time**. The column on the right holds what every beat
+shares: schedule, tags, visibility, BeatStars, colors, and "Delete the video
+file after upload" (on by default).
 
-- **BeatStars upload:** with "Upload to BeatStars" on (default), each beat
+The page looks like the videos. The frame at the top is calm while nothing is
+running; once a beat renders it shows that beat's name, colors and waveform
+filling up. Light or dark follows the Mac's appearance setting.
+
+- **BeatStars upload:** with "Publish beats that have no link yet" on (default), each beat
   without a link is published to BeatStars after it renders — mp3 master,
   title, detected BPM + key, same visibility as YouTube; BeatStars' autofill
   and your account defaults handle genre/moods/license prices. The new
@@ -51,13 +55,13 @@ upload" (on by default — the mp4 is removed once YouTube has it).
   lower-bitrate files are converted automatically.
 - **Per-beat tags, title, co-prods:** each beat has its own Tags box (starts
   as the shared tags and follows them until you edit it) and an editable
-  **YT title** line (auto-generated until you type in it; ↺ resets either).
-  Co-producers go in the "Prod / co-prods" column, comma-separated —
+  **YT title** line (auto-generated until you type in it; *Use shared* / *Write it for me* undo an edit).
+  Co-producers go in *Producers*, comma-separated —
   `pk, frankii` becomes "prod pk and frankii".
 - **Batch links:** copy several BeatStars links (one per line) and paste them
-  into the first row's link box — they fill down the rows in order.
-- **Scheduling:** set "first beat at" + "every N days" and hit *Apply to
-  beats*, or set times per row. **⏭ After last scheduled** continues from
+  into the first beat's link box — they fill down the list in order.
+- **Scheduling:** set *First beat* + *Days between* and hit *Apply to all
+  beats*, or set times per beat. **Continue my schedule** continues from
   your latest scheduled YouTube video (or beat already queued in the app):
   first new beat N days after it, same time of day. The first time, Google
   asks once for read-only YouTube access so the app can see your schedule. Scheduled beats upload as private and YouTube
@@ -66,15 +70,15 @@ upload" (on by default — the mp4 is removed once YouTube has it).
   processing (the Mac is kept awake, a notification fires per beat) and the
   app quits itself once the queue is empty. Reopen the page any time to see
   progress — the queue is shown again.
-- **Retry:** a failed beat gets a ↻ button; if its render had finished, only
+- **Retry:** a failed beat gets a *Retry* button; if its render had finished, only
   the upload is redone.
-- **Quitting:** "quit now" on the page or Quit from the Dock both stop the
+- **Quitting:** *Quit* on the page or Quit from the Dock both stop the
   server cleanly (and ask first if beats are still processing).
 
 Files named `<name> <bpm> <producer>` (e.g. `NightDrive 140 prod pk.mp3`,
 underscores/hyphens fine, a "prod" prefix is stripped) are parsed
-automatically into the per-beat fields, with a live preview of the final
-YouTube title under each row. Missing bpm falls back to auto-detection;
+automatically into the per-beat fields, with the final YouTube title shown
+under each beat. Missing bpm falls back to auto-detection;
 missing producer defaults to "pk".
 
 The .app is built from `launcher.applescript` (rebuild steps are at the top
@@ -82,7 +86,7 @@ of that file).
 
 ## Reels (Instagram · TikTok · YouTube Shorts via Buffer)
 
-Click **REELS** at the top of the page. Drop finished vertical videos
+Click **Reels** at the top of the page. Drop finished vertical videos
 (mp4 / mov / m4v / webm); each one is uploaded to Buffer once and scheduled
 on every channel you picked. Buffer publishes them, so the Mac doesn't need
 to stay on afterwards.
@@ -116,29 +120,30 @@ Setup (once):
   *User comments on your Post or Reel → Any Post or Reel*. That covers every
   scheduled Reel, trial Reels included, with no per-post setup. Posts are
   auto-published (not Buffer reminders), which ManyChat and trial Reels need.
-- **Scheduling:** "first reel at" + every N days *or hours* → *Apply to reels*.
+- **Scheduling:** *First reel* + a gap in days *or hours* → *Apply to all reels*.
 - **Buffer's limit:** each channel can hold only so many scheduled posts
   (10 on the free plan; *Reel + Trial copy* uses 2 Instagram slots). The
-  *Buffer slots* line shows what's free. *When Buffer is full*:
+  blocks under each channel show used slots, the ones this batch needs, and
+  what's free. *If Buffer runs out of slots*:
   - A reel goes to Buffer **all or nothing**: only when every platform it
     needs has room, so IG / TikTok / YouTube always line up. With *Reel +
     Trial copy* that's at most 5 reels in Buffer at a time on the free plan.
-    The slots line shows "room for N of these reels".
-  - **Wait** (default): reels that don't fit stay in the app as "waiting for
+    A note above the button says how many of these reels fit.
+  - **Hold the rest** (default): reels that don't fit stay in the app as "waiting for
     Buffer slot" and are sent, earliest first, as soon as earlier posts go
     out. Keep Beat Uploader running (it stays open on its own while
     reels wait; if you quit, they resume next launch). If the Mac is asleep
     past a reel's publish time, that reel posts a few minutes after it wakes.
-  - **Stop:** only the reels that fit are sent; the rest stay in the list
-    marked "Buffer full" — press *Schedule* again later.
+  - **Send only what fits:** the rest stay in the list — press *Schedule*
+    again later.
   `python buffer_uploader.py --channels` also shows how full each channel is.
 - **Daily limits:** separately, Buffer caps posts per day for each network
   (YouTube: 1 a day). A reel whose day is already taken is refused as a whole
   with "pick another day" — change its publish time and press *Schedule*
   again. It never holds up reels on other days.
-- **Test run:** tick *Save as Buffer drafts* — posts land in Buffer as
+- **Test run:** tick *Save as drafts* — posts land in Buffer as
   drafts and nothing publishes.
-- **Retry:** if one platform fails, ↻ redoes only that platform and reuses
+- **Retry:** if one platform fails, *Retry* redoes only that platform and reuses
   the upload.
 - Buffer limits: 1 GB per video; on the free plan 600 API calls/day
   (a reel = about 3–5 calls).
@@ -195,6 +200,9 @@ unless overridden with `--bpm` / `--key`.
 
 - `src/pipeline.py` — analyze → render → upload, shared by CLI and GUI
 - `src/audio.py` — librosa analysis (BPM, key, spectrum, kicks, drops)
+- `gui.py` — local web server and job queues; `ui/` — its page (`scene.js` draws
+  the live sphere, a small port of the visualizer)
+- `src/palette.py` — one color scheme → the light and dark colors, for videos and page
 - `src/visualizer.py` — motion, frame and thumbnail drawing (PIL)
 - `src/render.py` — parallel rendering + ffmpeg encode
 - `youtube_uploader.py` — YouTube Data API v3 upload + thumbnail
