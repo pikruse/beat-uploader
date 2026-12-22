@@ -76,6 +76,69 @@ missing producer defaults to "pk".
 The .app is built from `launcher.applescript` (rebuild steps are at the top
 of that file).
 
+## Reels (Instagram · TikTok · YouTube Shorts via Buffer)
+
+Click **REELS** at the top of the page. Drop finished vertical videos
+(mp4 / mov / m4v / webm); each one is uploaded to Buffer once and scheduled
+on every channel you picked. Buffer publishes them, so the Mac doesn't need
+to stay on afterwards.
+
+Setup (once):
+1. Connect Instagram (business/creator account), TikTok and YouTube in Buffer.
+2. Create an API key at https://publish.buffer.com/settings/api and add it
+   to `.env`: `BUFFER_API_KEY=...` (and `BUFFER_ORG_ID=...` only if you have
+   several Buffer organizations).
+3. Check it: `python buffer_uploader.py --channels` lists your channels.
+
+- **Per reel:** caption (follows the default caption, `{name}` = reel name,
+  until you edit it), Instagram mode, ManyChat keyword, publish time,
+  YouTube title (defaults to the reel name). Blank publish time = right
+  after upload.
+- **Instagram:** *Reel*, *Trial Reel — auto-share* (Instagram shows it to
+  followers if it does well), *Trial Reel — manual share* (you share it
+  from the app), or *Reel + Trial copy*: the same video posted twice, a
+  normal Reel for followers plus a trial copy for non-followers (optionally
+  N hours later). Set the default in the options; change single reels in
+  their row.
+- **Collaborators:** the *IG collabs* box takes up to 5 Instagram usernames.
+  They get a collab invite and the post shows on their profile once they
+  accept. Instagram doesn't allow collaborators on trial Reels, so with
+  *Reel + Trial copy* they go on the normal Reel only. For plain @mentions
+  (any platform), type them in the caption.
+- **ManyChat:** give a reel a keyword and the call to action
+  (`Comment "{keyword}" and I'll DM you the link 📩`) is added to its
+  Instagram caption (tick the box to add it on TikTok/YouTube too). In
+  ManyChat, make one Instagram automation per keyword with the trigger
+  *User comments on your Post or Reel → Any Post or Reel*. That covers every
+  scheduled Reel, trial Reels included, with no per-post setup. Posts are
+  auto-published (not Buffer reminders), which ManyChat and trial Reels need.
+- **Scheduling:** "first reel at" + every N days *or hours* → *Apply to reels*.
+- **Buffer's limit:** each channel can hold only so many scheduled posts
+  (10 on the free plan; *Reel + Trial copy* uses 2 Instagram slots). The
+  *Buffer slots* line shows what's free. *When Buffer is full*:
+  - A reel goes to Buffer **all or nothing**: only when every platform it
+    needs has room, so IG / TikTok / YouTube always line up. With *Reel +
+    Trial copy* that's at most 5 reels in Buffer at a time on the free plan.
+    The slots line shows "room for N of these reels".
+  - **Wait** (default): reels that don't fit stay in the app as "waiting for
+    Buffer slot" and are sent, earliest first, as soon as earlier posts go
+    out. Keep Beat Uploader running (it stays open on its own while
+    reels wait; if you quit, they resume next launch). If the Mac is asleep
+    past a reel's publish time, that reel posts a few minutes after it wakes.
+  - **Stop:** only the reels that fit are sent; the rest stay in the list
+    marked "Buffer full" — press *Schedule* again later.
+  `python buffer_uploader.py --channels` also shows how full each channel is.
+- **Daily limits:** separately, Buffer caps posts per day for each network
+  (YouTube: 1 a day). A reel whose day is already taken is refused as a whole
+  with "pick another day" — change its publish time and press *Schedule*
+  again. It never holds up reels on other days.
+- **Test run:** tick *Save as Buffer drafts* — posts land in Buffer as
+  drafts and nothing publishes.
+- **Retry:** if one platform fails, ↻ redoes only that platform and reuses
+  the upload.
+- Buffer limits: 1 GB per video; on the free plan 600 API calls/day
+  (a reel = about 3–5 calls).
+
 ## CLI
 
 ```bash
@@ -113,4 +176,5 @@ unless overridden with `--bpm` / `--key`.
 - `src/render.py` — parallel rendering + ffmpeg encode
 - `youtube_uploader.py` — YouTube Data API v3 upload
 - `beatstars_uploader.py` — BeatStars Studio automation (Playwright + Chrome)
+- `buffer_uploader.py` — Buffer API: upload a video, schedule Reels / TikToks / Shorts
 - `utils.py` — title/description (SEO) templates
