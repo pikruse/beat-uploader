@@ -168,6 +168,8 @@ def _worker():
                     bpm=job["bpm"],
                     producer=job["producer"],
                     scheme=job["scheme"],
+                    prompts=job.get("prompts", True),
+                    has_link=bool(job["beatstars_url"] or job["bs_upload"]),
                     log=_log,
                     progress=lambda f: _set_status(job_id, f"rendering {int(f * 100)}%"),
                     should_stop=_stop.is_set,
@@ -762,6 +764,7 @@ class Handler(BaseHTTPRequestHandler):
             "scheme": scheme if scheme in COLOR_SCHEMES else None,
             "skip_youtube": q.get("skip") == "1",
             "delete_render": q.get("del") == "1",
+            "prompts": q.get("prompts", "1") == "1",
             "bs_upload": q.get("bs") == "1" and not beatstars and q.get("skip") != "1",
             "status": "queued",
             "url": None,
@@ -1132,6 +1135,7 @@ PAGE = r"""<!doctype html>
   <div class="check"><input type="checkbox" id="bsUpload" checked><label for="bsUpload">Upload to BeatStars (beats without a link)</label>
     <button id="bsConnect" class="mini" title="Opens Chrome to log in to BeatStars">Connect BeatStars</button></div>
   <div class="check"><input type="checkbox" id="deleteRender" checked><label for="deleteRender">Delete render after upload</label></div>
+  <div class="check" title="A few seconds each: lease link, 'who would you hear on this?', subscribe"><input type="checkbox" id="prompts" checked><label for="prompts">On-screen prompts (link, comment, subscribe)</label></div>
   <div class="check"><input type="checkbox" id="skip"><label for="skip">Render only (skip YouTube)</label></div>
 </div></div>
 
@@ -1212,7 +1216,7 @@ const isActive = s => !(s === 'done' || s === 'cancelled' || /^error/.test(s));
 const canRetry = it => it.jobId && !it.orphan && (/^error/.test(it.status) || it.status === 'cancelled');
 
 // ── Remember shared options between sessions ──
-const OPT_IDS = ['tags', 'privacy', 'scheme', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'skip'];
+const OPT_IDS = ['tags', 'privacy', 'scheme', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'prompts', 'skip'];
 function loadOpts() {
   try {
     const o = JSON.parse(localStorage.getItem('beat-uploader-opts') || '{}');
@@ -1589,6 +1593,7 @@ startBtn.onclick = async () => {
         scheme: $('scheme').value,
         skip: skip ? '1' : '',
         del: $('deleteRender').checked ? '1' : '',
+        prompts: $('prompts').checked ? '1' : '0',
       });
       it.status = 'sending'; render();
       try {

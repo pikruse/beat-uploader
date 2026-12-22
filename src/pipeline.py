@@ -7,6 +7,7 @@ without re-rendering.
 """
 
 import os
+import re
 
 from src.config import FPS, COLOR_SCHEMES, pick_random_scheme
 from src.audio import AudioAnalyzer
@@ -27,6 +28,25 @@ def _unique_path(path):
     return f"{stem}_{n}{ext}"
 
 
+def _prompts(analyzer, has_link):
+    """On-screen calls to action as [(start s, end s, text)], placed where the
+    music leaves room: after the first drop settles, in the breakdown, at the end."""
+    dur, fps, drop = analyzer.duration, analyzer.fps, analyzer.drop
+    if dur < 45:
+        return []
+    starts = [i / fps for i in range(1, len(drop)) if drop[i] > drop[i - 1]]
+    ends = [i / fps for i in range(1, len(drop)) if drop[i] < drop[i - 1]]
+    last = dur - 9
+    out = [(last, dur, "Subscribe\nfor more beats")]
+    ask = next((e + 1.5 for e in ends if 30 < e < last - 12), dur * 0.5)
+    out.append((ask, ask + 7, "Who would you hear on this?\nTell me in the comments"))
+    if has_link:
+        link = next((s + 8 for s in starts if s + 8 < 40), 15)
+        if link + 6 < ask:
+            out.append((link, link + 6, "Purchase or lease\nLink in the description"))
+    return sorted(out)
+
+
 def render_beat(
     audio,
     title,
@@ -40,11 +60,16 @@ def render_beat(
     log=print,
     progress=None,
     should_stop=None,
+    prompts=True,
+    has_link=False,
 ):
     """Analyze *audio* and render its visualizer video.
 
-    Returns dict: {'output', 'producer', 'bpm', 'key', 'scheme'} — everything
-    upload_beat needs, so an upload can be retried from it later.
+    prompts:  show short calls to action on screen (comment, subscribe, and the
+              purchase link if has_link says the description will carry one).
+
+    Returns dict: {'output', 'thumbnail', 'producer', 'bpm', 'key', 'scheme'} —
+    everything upload_beat needs, so an upload can be retried from it later.
     """
     # "prod pk" → "pk": the overlay/title/description templates add their own credit
     producer = clean_producer(producer)
@@ -52,7 +77,8 @@ def render_beat(
     if output is None:
         os.makedirs("output", exist_ok=True)
         # Never overwrite another beat's render that shares the title
-        output = _unique_path(f"output/{title.replace(' ', '_')}.mp4")
+        name = re.sub(r'[/\\:*?"<>|]', "", title).strip(" .").replace(" ", "_") or "beat"
+        output = _unique_path(f"output/{name}.mp4")
     else:
         out_dir = os.path.dirname(output)
         if out_dir:
@@ -77,13 +103,20 @@ def render_beat(
         cs_key, cs = pick_random_scheme()
     log(f"  Scheme: {cs['name']} ({cs_key})")
 
-    verts, edges = create_icosphere(radius=1.0, subdivisions=2)
-    meta = {"title": title, "producer": producer, "bpm": bpm_text, "key": key_text}
-    render_video(analyzer, meta, verts, edges, cs, audio, output, FPS,
-                 workers=workers, log=log, progress=progress, should_stop=should_stop)
+    # Camera changes follow the bar line: trust the given BPM over the detected one
+    digits = re.match(r"\s*(\d+(?:\.\d+)?)", bpm_text)
+    if digits and 40 <= float(digits.group(1)) <= 300:
+        analyzer.bar = 240 / float(digits.group(1)) * FPS
+    verts, faces = create_icosphere(radius=1.0, subdivisions=2)
+    meta = {"title": title, "producer": producer, "bpm": bpm_text, "key": key_text,
+            "prompts": _prompts(analyzer, has_link) if prompts else []}
+    thumbnail = os.path.splitext(output)[0] + ".jpg"
+    render_video(analyzer, meta, verts, faces, cs, audio, output, FPS,
+                 workers=workers, log=log, progress=progress, should_stop=should_stop,
+                 thumbnail=thumbnail)
     log(f"  Video saved: {output}")
 
-    return {"output": output, "producer": producer,
+    return {"output": output, "thumbnail": thumbnail, "producer": producer,
             "bpm": bpm_text, "key": key_text, "scheme": cs_key}
 
 
@@ -126,9 +159,12 @@ def upload_beat(
         log=log,
         progress=progress,
         should_stop=should_stop,
+        thumbnail=render.get("thumbnail"),
     )
     if delete_after_upload:
         try:
+            if render.get("thumbnail") and os.path.exists(render["thumbnail"]):
+                os.remove(render["thumbnail"])
             os.remove(render["output"])
             log(f"  Deleted local render: {render['output']}")
         except OSError as e:
@@ -155,6 +191,7 @@ def run_pipeline(
     workers=None,
     log=print,
     progress=None,
+    prompts=True,
 ):
     """Render a visualizer for *audio* and (optionally) upload it to YouTube.
 
@@ -162,7 +199,8 @@ def run_pipeline(
     """
     render = render_beat(audio, title, producer=producer, bpm=bpm, key=key,
                          scheme=scheme, duration=duration, output=output,
-                         workers=workers, log=log, progress=progress)
+                         workers=workers, log=log, progress=progress,
+                         prompts=prompts, has_link=bool(beatstars_url))
     result = {"output": render["output"], "url": None, "bpm": render["bpm"],
               "key": render["key"], "scheme": render["scheme"]}
     if skip_youtube:

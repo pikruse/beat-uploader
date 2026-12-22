@@ -118,6 +118,7 @@ def upload_video(
     log=print,
     progress=None,
     should_stop=None,
+    thumbnail: str | None = None,
 ) -> str:
     """Upload a video to YouTube and return its URL.
 
@@ -133,6 +134,7 @@ def upload_video(
                       at that time (privacy is ignored).
         progress:     optional callable(frac in [0, 1]).
         should_stop:  optional callable; returning True aborts between chunks.
+        thumbnail:    optional .jpg to set as the custom thumbnail.
 
     Returns:
         Full YouTube video URL (https://youtu.be/<id>).
@@ -198,4 +200,15 @@ def upload_video(
     log(f"  Upload complete: {url}")
     if publish_at:
         log(f"  Scheduled to go public at {publish_at}")
+    if thumbnail and os.path.exists(thumbnail):
+        # The video is already up: never raise here, or a retry would upload it twice
+        try:
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(thumbnail, mimetype="image/jpeg")).execute()
+            log("  Custom thumbnail set")
+        except Exception as e:
+            log(f"  Couldn't set the thumbnail (the video itself is fine): {e}")
+            if isinstance(e, HttpError) and e.resp.status == 403:
+                log("  Custom thumbnails need a phone-verified channel: https://www.youtube.com/verify")
     return url
