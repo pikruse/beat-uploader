@@ -13,6 +13,7 @@ import struct
 
 VERSION, BUILD, PPQ = "20.8.4.2576", 2576, 960
 INSERTS, TRACKS = 127, 500
+CURRENT = INSERTS - 1         # FL's "Current" mixer track: gets a copy of whichever track is selected
 PATTERN_BASE = 20480
 MUTED = 0x2000
 
@@ -174,7 +175,7 @@ def write(song):
         if ins:
             e.num(149, rgb(ins["color"]))
             e.text(204, ins["name"])
-        e.data(236, struct.pack("<III", 0, 4 | (64 if i else 0) | (8 if ins is None or ins["on"] else 0), 0))
+        e.data(236, struct.pack("<III", 0, 4 | (64 if i not in (0, CURRENT) else 0) | (8 if ins is None or ins["on"] else 0), 0))
         base = (0x2000 + (i << 6)) << 16
         put = lambda pid, v, slot=0: struct.pack("<IIi", 0, base | slot << 16 | 0x1F00 | pid, v)
         slots = ins["slots"] if ins else []
@@ -187,7 +188,8 @@ def write(song):
                 e.data(213, slots[n]["plugin"])
                 params += put(0, int(slots[n]["on"]), n) + put(1, 12800, n)
             e.num(98, n)
-        routes = {} if i == 0 else (ins["routes"] if ins else {0: 1.0})
+        # Current must not reach the master, or the selected track plays twice
+        routes = {} if i in (0, CURRENT) else (ins["routes"] if ins else {0: 1.0})
         e.data(235, bytes(1 if r in routes else 0 for r in range(INSERTS)))
         e.num(154, 0xFFFFFFFF)
         e.num(147, 0 if i == 0 else 0xFFFFFFFF)
