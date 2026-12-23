@@ -12,7 +12,7 @@
   <nav id="modes" aria-label="What to do">
     <button data-mode="beats">Beats</button>
     <button data-mode="reels">Reels</button>
-    <button data-mode="projects">Ableton to FL</button>
+    <button data-mode="projects">Ableton ↔ FL</button>
   </nav>
   <button id="quit" class="text">Quit</button>
 </header>
@@ -32,7 +32,7 @@
   </section>
   <input type="file" id="file" multiple accept="audio/*,.mp3,.wav,.flac,.aif,.aiff,.m4a,.ogg" hidden>
   <input type="file" id="rfile" multiple accept="video/*,.mp4,.mov,.m4v,.webm" hidden>
-  <input type="file" id="pfile" multiple accept=".als,.zip" hidden>
+  <input type="file" id="pfile" multiple accept=".als,.flp,.zip" hidden>
   <input type="file" id="pfolder" webkitdirectory hidden>
 
   <div class="listHead" id="listHead" hidden>
@@ -158,12 +158,12 @@
   </div>
 </aside>
 
-<!-- ───────────── Ableton → FL settings ───────────── -->
+<!-- ───────────── Ableton ↔ FL settings ───────────── -->
 <aside id="projectsMode" hidden>
   <section>
     <h3>What to drop</h3>
-    <p class="hint">The Ableton project folder, a zip of it, or a single .als.</p>
-    <p class="hint">In Live, run File, Collect All and Save first. Otherwise samples kept outside the project are missing.</p>
+    <p class="hint"><b>From FL Studio:</b> a zip (File, Export, Zipped loop package) or a single .flp. You get an Ableton project.</p>
+    <p class="hint"><b>From Ableton:</b> the project folder, a zip of it, or a single .als. You get an FL project. In Live, run File, Collect All and Save first, or samples kept outside the project are missing.</p>
     <details class="help"><summary>I have an .alp file</summary>
       <p>Only Live can open a Live Pack. Double-click it, choose where to unpack it, then drop that folder here.</p></details>
   </section>
@@ -171,9 +171,9 @@
   <section>
     <h3>Save</h3>
     <label class="f">As<select id="psaveAs">
-      <option value="folder">Folder, ready to open in FL</option>
+      <option value="folder">Folder, ready to open</option>
       <option value="zip">Zip, to send to someone</option></select></label>
-    <label class="f">In<input id="psaveTo" spellcheck="false"></label>
+    <label class="f">In<input id="psaveTo" spellcheck="false" placeholder="~/Downloads"></label>
   </section>
 
   <section>

@@ -148,40 +148,67 @@ Setup (once):
 - Buffer limits: 1 GB per video; on the free plan 600 API calls/day
   (a reel = about 3–5 calls).
 
-## Ableton to FL
+## Ableton ↔ FL
 
-Click **Ableton to FL** at the top of the page and drop an Ableton Live project:
-its folder, a zip of it, or a single `.als`. You get an FL Studio project with
-the same patterns, playlist, mixer routing, samples and VST3 settings.
+Click **Ableton ↔ FL** at the top of the page and drop a project from either program.
+You get one for the other, with the same notes, arrangement, mixer routing, samples and
+plugin settings. The app works out the direction itself.
 
-In Live, run *File → Collect All and Save* first, so samples from other folders
-come along. A Live Pack (`.alp`) can only be opened by Live: double-click it to
-unpack it, then drop the folder.
+- **Save as:** a folder that opens straight away, or a zip to send to someone. It goes to
+  `~/Downloads` unless you pick another folder. An earlier conversion is never overwritten.
+- **Extract an Ableton zip before opening it.** From inside the zip, Live can't find the
+  samples. A note in the zip says so, and which set to open.
+- **Missing samples:** list your kit folders under *Also look in these folders* and press
+  *Look for the samples again*.
+- **What didn't carry over** is in the project's `Conversion report.md`, per track.
 
-- **Save as:** a folder that opens straight in FL (*Open in FL Studio*), or a zip
-  to send to someone. An earlier conversion is never overwritten.
-- **Several sets in one folder:** pick one in its row, newest first. `Backup` is
-  ignored.
-- **Missing samples:** list your kit folders under *Also look in these folders*
-  and press *Look for the samples again*. A sample only counts as found when its
-  name and size both match.
+`python -m src.daw.convert "My Project" --save-to ~/Beats` does the same from the
+command line.
+
+### FL to Ableton
+
+Drop a zip (*File → Export → Zipped loop package*) or a single `.flp`. You get a Live 12
+project with one set per FL arrangement.
+
+- **Tracks:** each channel is a track, and playlist audio gets one track per mixer insert
+  and row. An insert with one source folds into that track, one with several becomes a
+  group, and one that others send to becomes a return.
+- **Samplers** become Simplers: One-Shot, or Classic where hits ring into each other or the
+  channel has a volume envelope. Slide notes become pitch bends inside the notes they slide.
+- **Audio clips** keep their trim, stretch, pitch, gain and fades, and can still be edited.
+- **Plugins:** VST3, Audio Unit and VST2 settings all move to the plugin's VST3, because
+  most makers store the same settings in each. Where that isn't possible the plugin is
+  listed, and an Audio Unit's settings are saved as an `.aupreset`.
+- **Effects:** Fruity Parametric EQ 2 becomes EQ Eight (close, not identical). FL's other
+  effects are listed to rebuild. A plugin mixed below 100% goes in a rack with a dry and a
+  wet chain.
+- **Automation:** volume, pan, sends, tempo, and an effect's mix or on/off switch. Plugin
+  knobs aren't carried over.
+- **Muted clips** are deactivated clips in Live. Channels the arrangement never plays are left out.
+
+### Ableton to FL
+
+Drop the project folder, a zip of it, or a single `.als`. In Live, run *File → Collect All
+and Save* first, so samples from other folders come along. A Live Pack (`.alp`) can only be
+opened by Live: double-click it to unpack it, then drop the folder.
+
+- **Several sets in one folder:** pick one in its row, newest first. `Backup` is ignored.
 - **Plugins:** VST3 settings are copied exactly. *Learn my plugins* reads your own
   FL projects (read-only) to see how FL stores each plugin you use, and keeps that
   in `~/Library/Application Support/Beat Uploader/plugins.json`. Plugins it hasn't
   seen get a generic record. Ones that aren't installed are listed; install them
   and reopen the project, their settings are kept.
 - **Doesn't carry over:** Ableton's own devices, Max for Live, automation and
-  sidechain routing. `Conversion report.md` in the project lists them per track.
+  sidechain routing.
 - **How it plays the same:** loops and trims become patterns that hold exactly what
   is heard, and each audio clip is rendered with its warp, pitch, gain and fades.
-- **Levels:** match Ableton's own faders, Simpler volumes and clip gains. FL plays
-  sampler and plugin channels below their original level by default (8.2 and 2.2 dB,
-  per its manual), so the converter makes that up. FL's faders stop at about
-  +5.6 dB, and louder tracks are capped and listed. Gain from plugins that aren't
-  installed isn't made up.
 
-`python -m src.daw.convert "My Project" --save-to ~/Beats` does the same from the
-command line.
+### Levels
+
+Both directions match the programs' own faders, sampler volumes and clip gains. FL plays
+sampler and plugin channels below their original level by default (8.2 and 2.2 dB, per its
+manual), and the converter accounts for that. FL's faders stop at about +5.6 dB and Live's
+at +6 dB; louder tracks are capped and listed.
 
 ## The video
 
@@ -243,6 +270,8 @@ unless overridden with `--bpm` / `--key`.
 - `youtube_uploader.py` — YouTube Data API v3 upload + thumbnail
 - `beatstars_uploader.py` — BeatStars Studio automation (Playwright + Chrome)
 - `buffer_uploader.py` — Buffer API: upload a video, schedule Reels / TikToks / Shorts
-- `src/daw/` — Ableton → FL Studio: `als.py` reads Live sets, `flp.py` writes FL
-  projects, `wrapper.py` handles plugins, `audio.py` samples, `convert.py` ties it together
+- `src/daw/` — Ableton ↔ FL Studio. `convert.py` is the entry point and does Ableton → FL;
+  `fl_to_live.py` does the other way. `als.py` / `als_write.py` read and write Live sets,
+  `flp_read.py` / `flp.py` FL projects. `wrapper.py` and `states.py` handle plugins,
+  `audio.py` samples. `live12.xml.gz` holds empty tracks and devices saved by Live 12
 - `utils.py` — title/description (SEO) templates

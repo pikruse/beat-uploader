@@ -20,7 +20,7 @@ const MODES = {
   reels: { list: reels, noun: 'reel', side: 'reelsMode', ul: 'rqueue', notice: 'rnotice', input: 'rfile',
            empty: 'Drop reels', hint: 'Vertical video: mp4, mov, m4v or webm' },
   projects: { list: projects, noun: 'project', side: 'projectsMode', ul: 'pqueue', notice: 'pnotice', input: 'pfile',
-              empty: 'Drop a set', hint: 'Ableton project folder, zip or .als' },
+              empty: 'Swap DAWs', hint: 'Drop an FL zip or .flp, or an Ableton folder, zip or .als' },
 };
 const AUDIO_RE = /\.(mp3|wav|flac|aiff?|m4a|ogg)$/i;
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi)$/i;
@@ -121,7 +121,7 @@ function updateFrame() {
     const dates = pending.map(it => it.publishAt).filter(Boolean).sort();
     const span = dates.length && (fmtDay(dates[0]) === fmtDay(dates[dates.length - 1]) ? fmtDay(dates[0])
       : `${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}`);
-    credit = mode === 'projects' ? 'Convert to get FL Studio projects'
+    credit = mode === 'projects' ? 'FL projects become Ableton projects, and the other way around'
       : !dates.length ? `No publish times yet, so ${pending.length === 1 ? 'it goes' : 'they go'} out right away`
       : dates.length === pending.length ? `Publishing ${span}` : `${dates.length} of ${pending.length} scheduled, ${span}`;
   } else if (waiting.length) {
@@ -859,18 +859,20 @@ $('rstart').onclick = async () => {
   }
 };
 
-// ═══════════════ Projects (Ableton Live → FL Studio) ═══════════════
+// ═══════════════ Projects (Ableton Live ↔ FL Studio) ═══════════════
 const P_OPT_IDS = ['psaveAs', 'psaveTo', 'psamples', 'plearnFrom'];
-const PART_RE = /\.(als|wav|aiff?|flac|mp3|ogg|m4a)$/i;          // what a conversion can use from a project folder
+const PART_RE = /\.(als|flp|wav|aiff?|flac|mp3|ogg|m4a)$/i;          // what a conversion can use from a project folder
 const SKIP_DIRS = ['Backup', 'Ableton Project Info'];
+const SET_RE = /\.(als|flp)$/i;
 const stem = name => name.replace(/\.[^.]+$/, '');
 const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
 
 // parts: [{file, path inside the project}]. A folder can hold several sets, so the newest is offered first.
 function addProject(name, parts) {
   const isZip = /\.zip$/i.test(name);
-  const sets = parts.filter(p => /\.als$/i.test(p.path)).sort((a, b) => b.file.lastModified - a.file.lastModified).map(p => p.path);
-  if (!isZip && !sets.length) return say(`There's no Live set (.als) in "${name}"`, true);
+  const newest = ext => parts.filter(p => p.path.toLowerCase().endsWith(ext)).sort((a, b) => b.file.lastModified - a.file.lastModified).map(p => p.path);
+  const live = newest('.als'), sets = live.length ? live : newest('.flp');
+  if (!isZip && !sets.length) return say(`There's no Live set (.als) or FL project (.flp) in "${name}"`, true);
   if (projects.some(it => it.name === name && !it.jobId)) return;
   projects.push({
     isProject: true, file: true, name, parts, sets, pick: sets[0] || '', alone: parts.length === 1 && !isZip,
@@ -908,15 +910,21 @@ function projectFromServer(jid, j) {
 
 const some = (names, n = 3) => names.length <= n + 1 ? names.join(', ') : `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
 function projectNotes(it) {
-  if (!it.jobId) return it.alone ? [{ text: 'A single .als only finds samples that are still where Live saved them on this Mac. Drop the whole project folder to be sure', kind: 'warn' }] : [];
+  if (!it.jobId) return !it.alone ? [] : [{ kind: 'warn', text: /\.flp$/i.test(it.pick)
+    ? 'A single .flp only finds samples that are still where FL saved them on this Mac. A zip from FL has them all'
+    : 'A single .als only finds samples that are still where Live saved them on this Mac. Drop the whole project folder to be sure' }];
   const r = it.status === 'done' && it.result, notes = [];
   if (!r) return notes;
+  const toLive = r.to === 'live';
+  if (toLive && !r.open) notes.push({ text: "Extract the zip before opening the set, or Live can't find the samples", kind: 'warn' });
+  if (toLive) notes.push({ text: r.sets > 1 ? `Open ${r.main} in Live 12. The other ${r.sets > 2 ? r.sets - 1 + ' sets are' : 'set is'} the FL project's other arrangement${r.sets > 2 ? 's' : ''}` : 'Opens in Live 12' });
   if (r.missing.length) notes.push({ text: `${plural(r.missing.length, 'sample')} missing: ${some(r.missing)}`, kind: 'warn' });
-  if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
+  if (r.absent.length && toLive) notes.push({ text: `Settings that can't move to Ableton: ${some(r.absent, 5)}`, kind: 'warn' });
+  else if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
   const devices = Object.entries(r.rebuild).map(([n, k]) => k > 1 ? `${n} ×${k}` : n);
-  if (devices.length) notes.push({ text: `Ableton's own devices, to rebuild in FL: ${some(devices, 6)}` });
+  if (devices.length) notes.push({ text: `${toLive ? "FL's own effects, to rebuild in Live" : "Ableton's own devices, to rebuild in FL"}: ${some(devices, 6)}` });
   if (r.automation) notes.push({ text: `${plural(r.automation, 'automation lane')} didn't carry over` });
-  if (r.capped.length) notes.push({ text: `Louder than FL's faders go, so capped: ${some(r.capped)}` });
+  if (r.capped.length) notes.push({ text: `Louder than ${toLive ? "Live's" : "FL's"} faders go, so capped: ${some(r.capped)}` });
   notes.push({ text: 'Conversion report.md in the project lists everything track by track' });
   return notes;
 }
@@ -928,7 +936,7 @@ function buildProject(it) {
     it.bars = h('div', { className: 'bars flat' });
     const meta = h('div'), acts = h('div', { className: 'acts' });
     const button = (text, run) => { const b = h('button', { textContent: text }); b.onclick = run; acts.append(b); return b; };
-    const inFl = button('Open in FL Studio', () => openProject(it, 'fl'));
+    const open = button('', () => openProject(it, 'open'));
     button('Show in Finder', () => openProject(it, 'finder'));
     const again = button('Look for the samples again', () => convertAgain(it));
     it.fields.push(() => {
@@ -936,14 +944,14 @@ function buildProject(it) {
       it.bars.hidden = !isWorking(it);
       acts.hidden = !r;
       if (!r) return meta.replaceChildren();
-      inFl.hidden = !r.flp; again.hidden = !r.missing.length;
+      open.hidden = !r.open; open.textContent = r.to === 'live' ? 'Open in Live' : 'Open in FL Studio'; again.hidden = !r.missing.length;
       meta.replaceChildren(metaLine([`${r.tempo} BPM`, plural(r.clips, 'clip'), plural(r.plugins, 'plugin'), r.output.replace(/^\/Users\/[^/]+/, '~')]));
     });
     body.append(it.bars, meta, acts);
   } else if (it.sets.length > 1) {
     const pick = h('select');
-    for (const p of it.sets) pick.add(new Option(p.replace(/\.als$/i, ''), p));
-    body.append(h('div', { className: 'fields' }, field(it, 'Live set', pick, { cls: 'full', get: () => it.pick, set: v => {
+    for (const p of it.sets) pick.add(new Option(p.replace(SET_RE, ''), p));
+    body.append(h('div', { className: 'fields' }, field(it, /\.flp$/i.test(it.pick) ? 'FL project' : 'Live set', pick, { cls: 'full', get: () => it.pick, set: v => {
       if (it.title === stem(it.pick.split('/').pop())) { it.title = stem(v.split('/').pop()); top.querySelector('.name').value = it.title; }
       it.pick = v;
     }, note: () => ({ text: 'Newest first' }) })));
@@ -964,7 +972,7 @@ async function post(url, params, body) {
 async function sendProject(it) {
   const batch = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
   // Only the chosen set's own folder is needed, not other projects dropped along with it
-  const root = folderOf(it.pick), parts = it.parts.filter(p => p.path === it.pick || (p.path.startsWith(root) && !/\.als$/i.test(p.path)));
+  const root = folderOf(it.pick), parts = it.parts.filter(p => p.path === it.pick || (p.path.startsWith(root) && !SET_RE.test(p.path)));
   try {
     for (const [k, p] of parts.entries()) {
       it.status = `sending ${Math.floor(k / parts.length * 100)}%`; it.sync();
@@ -1027,18 +1035,18 @@ function setMode(m) {
 }
 document.querySelectorAll('#modes button').forEach(b => { b.onclick = () => setMode(b.dataset.mode); });
 
-// Files can be dropped anywhere: sound goes to Beats, video to Reels, Live sets to Ableton to FL
+// Files can be dropped anywhere: sound goes to Beats, video to Reels, Live and FL projects to Ableton ↔ FL
 function addAny(files) {
   files = [...files];
   const audio = files.filter(f => AUDIO_RE.test(f.name)), video = files.filter(f => VIDEO_RE.test(f.name));
-  const live = files.filter(f => /\.(als|zip)$/i.test(f.name)), packs = files.filter(f => /\.alp$/i.test(f.name));
-  const other = files.filter(f => ![audio, video, live, packs].some(l => l.includes(f)));
+  const sets = files.filter(f => /\.(als|flp|zip)$/i.test(f.name)), packs = files.filter(f => /\.alp$/i.test(f.name));
+  const other = files.filter(f => ![audio, video, sets, packs].some(l => l.includes(f)));
   if (audio.length && !video.length) setMode('beats');
   if (video.length && !audio.length) setMode('reels');
   if (audio.length) addFiles(audio);
   if (video.length) addReels(video);
-  for (const f of live) addProject(f.name, [{ file: f, path: f.name }]);
-  if (audio.length || video.length || live.length) Scene.hit();
+  for (const f of sets) addProject(f.name, [{ file: f, path: f.name }]);
+  if (audio.length || video.length || sets.length) Scene.hit();
   if (packs.length) {
     setMode('projects');
     say(`Only Live can open a Live Pack. Double-click ${packs[0].name} to unpack it, then drop that folder here`, true);
