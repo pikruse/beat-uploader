@@ -93,6 +93,7 @@ def _build(model, find, folder, templates, progress, should_stop):
             chan = len(channels)
             channels.append({"name": t["name"], "color": t["color"], "insert": insert[t["id"]], "sample": sample, "kind": "synth" if synth else "sampler",
                              "gate": bool(simpler) and simpler["mode"] == "classic",
+                             "mono": bool(simpler) and (simpler["mode"] == "oneshot" or simpler["voices"] == 0),
                              "plugin": plugin(synth, True) if synth else None})
             made = 0
             for c in t["clips"]:

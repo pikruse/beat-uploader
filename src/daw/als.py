@@ -59,6 +59,7 @@ def read_device(d, deep=True):
                 sample=fileref(part.find("SampleRef")), start=val(part, "SampleStart", int, 0),
                 end=val(part, "SampleEnd", int, 0), root=val(part, "RootKey", int, 60),
                 mode={0: "classic", 1: "oneshot", 2: "slice"}.get(val(d, "Globals/PlaybackMode", int, 0)),
+                voices=val(d, "Globals/NumVoices", int, 5),   # position in Live's voice menu, so 0 is one voice
                 transpose=val(d, "Pitch/TransposeKey/Manual", float, 0.0), volume_db=val(d, "VolumeAndPan/Volume/Manual", float, 0.0),
                 fade_out_ms=val(d, "VolumeAndPan/OneShotEnvelope/FadeOutTime/Manual", float, 0.0),
                 vel_to_vol=val(d, "VolumeAndPan/VolumeVelScale/Manual", float, 0.0))

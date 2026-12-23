@@ -83,7 +83,7 @@ def envelope(kind, gate=False):
 def write(song):
     """song: {title, comment, tempo, sample_root, patterns[], channels[], items[], rows[], inserts{}} -> bytes
 
-    channels: {name, color, insert, kind: sampler|clip|synth, sample, gate, plugin}
+    channels: {name, color, insert, kind: sampler|clip|synth, sample, gate, mono, plugin}
     inserts:  {n: {name, color, on, gain, pan, routes{}, slots[{on, plugin}]}}
     """
     from .wrapper import place
@@ -127,7 +127,7 @@ def write(song):
             e.num(eid, v)
         e.data(219, struct.pack("<iiiiii", 6400, c.get("volume", CHANNEL_VOLUME[c["kind"]]), 0, 256, 0, 0))
         e.data(229, struct.pack("<5I", 0, 12800, 0, 0, 0))
-        e.data(221, struct.pack("<IIB", 0, 500, 1))
+        e.data(221, struct.pack("<IIB", 0, 500, int(c.get("mono", False))))   # voice limit, slide time, Mono switch
         e.data(215, PARAMS["clip" if clip else "sampler"])
         for eid, v in ((132, 0), (144, 0), (145, 0 if clip else 1 if synth else 2), (32, 0)):
             e.num(eid, v)
