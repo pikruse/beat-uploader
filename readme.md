@@ -174,6 +174,11 @@ unpack it, then drop the folder.
   sidechain routing. `Conversion report.md` in the project lists them per track.
 - **How it plays the same:** loops and trims become patterns that hold exactly what
   is heard, and each audio clip is rendered with its warp, pitch, gain and fades.
+- **Levels:** match Ableton's own faders, Simpler volumes and clip gains. FL plays
+  sampler and plugin channels below their original level by default (8.2 and 2.2 dB,
+  per its manual), so the converter makes that up. FL's faders stop at about
+  +5.6 dB, and louder tracks are capped and listed. Gain from plugins that aren't
+  installed isn't made up.
 
 `python -m src.daw.convert "My Project" --save-to ~/Beats` does the same from the
 command line.

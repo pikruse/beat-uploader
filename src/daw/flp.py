@@ -26,6 +26,14 @@ def fader_gain(units):
     return (11 ** (units / 12800) - 1) / 10
 
 
+# FL's channels don't play at the original level by default. Per its manual, the default volume
+# (10000) takes 5.2 dB off and the default pan law another 3 dB, third-party plugins get 6 dB
+# added back, and audio clips are left alone. These volumes put synths and clips at 0 dB; samplers
+# are still 3 dB down at full volume, which their mixer fader has to make up.
+SAMPLER_LOSS_DB = 3.0
+CHANNEL_VOLUME = {"sampler": 12800, "synth": fader(10 ** (-3 / 20)), "clip": 10000}
+
+
 def rgb(hex_color):
     return int.from_bytes(bytes.fromhex(hex_color) + b"\0", "little")
 
@@ -117,7 +125,7 @@ def write(song):
         for eid, v in ((138, 8388736), (139, 65536), (89, 0), (97, 128), (69, 128), (86, 256), (71, 1024), (83, 0), (74, 0), (75, 0),
                        (76, 0), (85, 2048), (131, 8388608), (70, 0), (22, c["insert"])):
             e.num(eid, v)
-        e.data(219, struct.pack("<iiiiii", 6400, 10000, 0, 256, 0, 0))
+        e.data(219, struct.pack("<iiiiii", 6400, c.get("volume", CHANNEL_VOLUME[c["kind"]]), 0, 256, 0, 0))
         e.data(229, struct.pack("<5I", 0, 12800, 0, 0, 0))
         e.data(221, struct.pack("<IIB", 0, 500, 1))
         e.data(215, PARAMS["clip" if clip else "sampler"])

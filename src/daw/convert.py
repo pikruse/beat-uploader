@@ -73,9 +73,11 @@ def _build(model, find, folder, templates, progress, should_stop):
         simpler = next((d for d in t["devices"] if d["kind"] == "simpler" and "sample" in d), None)
         synth = None if simpler or t["kind"] != "midi" else next((d for d in t["devices"] if d["kind"] == "vst3"), None)
         t["synth"] = synth
-        gain = t["gain"] * (10 ** (simpler["volume_db"] / 20) if simpler else 1)
+        level = t["gain"] * (10 ** (simpler["volume_db"] / 20) if simpler else 1)
+        # A sampler channel at full volume is still 3 dB down in FL, so its mixer fader makes that up
+        gain = level * (10 ** (flp.SAMPLER_LOSS_DB / 20) if simpler else 1)
         if gain > flp.fader_gain(16000) * 1.001:
-            rep["capped"].append(f"{t['name']} ({db(gain):+.1f} dB)")
+            rep["capped"].append(f"{t['name']} ({db(level):+.1f} dB)")
         routes = {insert.get(t["parent"], 0): 1.0}
         for r, level in zip(returns, t["sends"]):
             if level > 0.001:                      # Live's send floor is -70 dB
