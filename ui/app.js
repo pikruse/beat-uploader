@@ -1,4 +1,4 @@
-// Beat Uploader page. Sections: helpers · theme and frame · beats · reels · server polling
+// Beat Uploader page. Sections: helpers · theme and frame · beats · reels · projects · server polling
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -11,8 +11,17 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
 
-const items = [], reels = [];
+const items = [], reels = [], projects = [];
 let mode = 'beats';
+// Everything that differs between the three tabs
+const MODES = {
+  beats: { list: items, noun: 'beat', side: 'beatsMode', ul: 'queue', notice: 'notice', input: 'file',
+           empty: 'Drop beats', hint: 'mp3, wav, flac, aiff, m4a or ogg' },
+  reels: { list: reels, noun: 'reel', side: 'reelsMode', ul: 'rqueue', notice: 'rnotice', input: 'rfile',
+           empty: 'Drop reels', hint: 'Vertical video: mp4, mov, m4v or webm' },
+  projects: { list: projects, noun: 'project', side: 'projectsMode', ul: 'pqueue', notice: 'pnotice', input: 'pfile',
+              empty: 'Drop a set', hint: 'Ableton project folder, zip or .als' },
+};
 const AUDIO_RE = /\.(mp3|wav|flac|aiff?|m4a|ogg)$/i;
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi)$/i;
 const URL_RE = /^https?:\/\/\S+$/i;
@@ -35,7 +44,7 @@ function updateLog() {
 function say(text, bad = false) {
   clientLines.push(text);
   if (clientLines.length > 50) clientLines.shift();
-  const box = $(mode === 'reels' ? 'rnotice' : 'notice');
+  const box = $(MODES[mode].notice);
   box.textContent = text; box.classList.toggle('bad', bad);
   updateLog();
 }
@@ -95,15 +104,14 @@ function onColor(c) {                                  // black or white text on
 // The frame shows what's going on the way a video would: name, credit, waveform.
 // While a beat renders the page takes that beat's own colours.
 function updateFrame() {
-  const list = mode === 'beats' ? items : reels, noun = mode === 'beats' ? 'beat' : 'reel';
+  const { list, noun, empty, hint } = MODES[mode];
   const now = list.find(isWorking), sent = list.filter(it => it.jobId);
   const pending = list.filter(it => !it.jobId), queued = sent.filter(it => !it.orphan && isWaiting(it));
   const failed = sent.filter(canRetry), waiting = queued.filter(it => /^waiting/.test(it.status));
   let head, credit = '', facts = '', prompt = '';
   if (dragging) prompt = 'Let go to add';
   if (!list.length) {
-    head = `Drop ${noun}s`;
-    credit = mode === 'beats' ? 'mp3, wav, flac, aiff, m4a or ogg' : 'Vertical video: mp4, mov, m4v or webm';
+    head = empty; credit = hint;
   } else if (now) {
     const pct = progressOf(now);
     head = now.title; credit = statusText(now).replace(/ \d+%$/, ''); facts = pct === null ? '' : pct + '%';
@@ -113,7 +121,8 @@ function updateFrame() {
     const dates = pending.map(it => it.publishAt).filter(Boolean).sort();
     const span = dates.length && (fmtDay(dates[0]) === fmtDay(dates[dates.length - 1]) ? fmtDay(dates[0])
       : `${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}`);
-    credit = !dates.length ? `No publish times yet, so ${pending.length === 1 ? 'it goes' : 'they go'} out right away`
+    credit = mode === 'projects' ? 'Convert to get FL Studio projects'
+      : !dates.length ? `No publish times yet, so ${pending.length === 1 ? 'it goes' : 'they go'} out right away`
       : dates.length === pending.length ? `Publishing ${span}` : `${dates.length} of ${pending.length} scheduled, ${span}`;
   } else if (waiting.length) {
     head = `${plural(waiting.length, 'reel')} waiting`;
@@ -130,6 +139,7 @@ function updateFrame() {
   const tall = !list.length;
   $('frame').classList.toggle('tall', tall);
   $('listHead').hidden = tall;
+  $('browseFolder').hidden = mode !== 'projects';
   put('count', sent.length ? `${sent.filter(it => it.status === 'done').length} of ${list.length} done` : '');
   $('headline').className = head.length > 32 ? 'longer' : head.length > 19 ? 'long' : '';
   $('clearDone').hidden = !sent.some(it => it.orphan || !isActive(it.status));
@@ -150,11 +160,12 @@ function updateFrame() {
 darkMode.addEventListener('change', updateFrame);
 
 function updateButtons() {
-  const nb = items.filter(it => !it.jobId).length, nr = reels.filter(it => !it.jobId).length;
+  const [nb, nr, np] = [items, reels, projects].map(l => l.filter(it => !it.jobId).length);
   const verb = $('skip').checked ? 'Render' : 'Upload', draft = $('rdraft').checked;
   $('start').textContent = nb ? `${verb} ${plural(nb, 'beat')}` : `${verb} beats`;
   $('rstart').textContent = draft ? (nr ? `Save ${plural(nr, 'draft')}` : 'Save drafts') : nr ? `Schedule ${plural(nr, 'reel')}` : 'Schedule reels';
-  $('start').disabled = sending || !nb; $('rstart').disabled = sending || !nr;
+  $('pstart').textContent = np ? `Convert ${plural(np, 'project')}` : 'Convert projects';
+  $('start').disabled = sending || !nb; $('rstart').disabled = sending || !nr; $('pstart').disabled = sending || !np;
 }
 let sending = false;
 
@@ -179,7 +190,8 @@ function fillStatus(it) {
     if (box.textContent !== t) box.replaceChildren(h('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: t }));
   } else {
     let t = statusText(it);
-    if (it.status === 'done' && it.url)
+    if (it.status === 'done' && it.isProject) t = 'Converted';
+    else if (it.status === 'done' && it.url)
       t = /^draft: /.test(it.url) ? 'Drafts saved: ' + it.url.slice(7).replaceAll(' · ', ', ')
         : it.trialDelay !== undefined ? 'Scheduled on ' + it.url.replaceAll(' · ', ', ') : 'Saved as ' + it.url;
     if (box.textContent !== t) box.textContent = t;
@@ -260,8 +272,8 @@ function rowShell(it, list, noun, rerender) {
     top.append(name, it.statusBox, x);
   }
   if (canRetry(it)) {
-    const b = h('button', { textContent: 'Retry', title: noun === 'Beat' ? 'Skips the render if it already finished' : 'Only the platforms that failed' });
-    b.onclick = () => retry(it, rerender);
+    const b = h('button', { textContent: 'Retry', title: { Beat: 'Skips the render if it already finished', Reel: 'Only the platforms that failed' }[noun] || '' });
+    b.onclick = () => it.isProject ? convertAgain(it) : retry(it, rerender);
     top.append(b);
   }
   it.notesBox = h('ul', { className: 'notes' });
@@ -496,7 +508,7 @@ async function send(it, url, params, rerender, onQueued) {
 function blockedBy(list, problems) {
   const bad = list.filter(it => problems(it).length);
   if (!bad.length) return false;
-  say(`Fix ${plural(bad.length, mode === 'beats' ? 'beat' : 'reel')} first: ${bad.map(it => `"${it.title}"`).join(', ')}`, true);
+  say(`Fix ${plural(bad.length, MODES[mode].noun)} first: ${bad.map(it => `"${it.title}"`).join(', ')}`, true);
   bad[0].node.scrollIntoView({ block: 'center' });
   return true;
 }
@@ -847,33 +859,206 @@ $('rstart').onclick = async () => {
   }
 };
 
+// ═══════════════ Projects (Ableton Live → FL Studio) ═══════════════
+const P_OPT_IDS = ['psaveAs', 'psaveTo', 'psamples', 'plearnFrom'];
+const PART_RE = /\.(als|wav|aiff?|flac|mp3|ogg|m4a)$/i;          // what a conversion can use from a project folder
+const SKIP_DIRS = ['Backup', 'Ableton Project Info'];
+const stem = name => name.replace(/\.[^.]+$/, '');
+const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
+
+// parts: [{file, path inside the project}]. A folder can hold several sets, so the newest is offered first.
+function addProject(name, parts) {
+  const isZip = /\.zip$/i.test(name);
+  const sets = parts.filter(p => /\.als$/i.test(p.path)).sort((a, b) => b.file.lastModified - a.file.lastModified).map(p => p.path);
+  if (!isZip && !sets.length) return say(`There's no Live set (.als) in "${name}"`, true);
+  if (projects.some(it => it.name === name && !it.jobId)) return;
+  projects.push({
+    isProject: true, file: true, name, parts, sets, pick: sets[0] || '', alone: parts.length === 1 && !isZip,
+    title: stem(isZip ? name : sets[0].split('/').pop()).replace(/[ _]Project$/i, ''),
+    jobId: null, status: 'ready', url: null, result: null,
+  });
+  setMode('projects'); renderProjects();
+}
+
+// Reads a dropped folder. readEntries hands out at most 100 names a time, so it's called until it runs dry.
+async function readFolder(dir, prefix = '') {
+  const reader = dir.createReader(), out = [];
+  for (;;) {
+    const batch = await new Promise((ok, bad) => reader.readEntries(ok, bad));
+    if (!batch.length) return out;
+    for (const e of batch) {
+      if (e.name.startsWith('.') || (e.isDirectory && SKIP_DIRS.includes(e.name))) continue;
+      if (e.isDirectory) out.push(...await readFolder(e, prefix + e.name + '/'));
+      else if (PART_RE.test(e.name)) out.push({ file: await new Promise((ok, bad) => e.file(ok, bad)), path: prefix + e.name });
+    }
+  }
+}
+$('pfolder').onchange = () => {
+  const files = [...$('pfolder').files];
+  if (!files.length) return;
+  const parts = files.map(file => ({ file, path: file.webkitRelativePath.split('/').slice(1).join('/') }))
+    .filter(p => PART_RE.test(p.path) && !p.path.split('/').some(d => d.startsWith('.') || SKIP_DIRS.includes(d)));
+  addProject(files[0].webkitRelativePath.split('/')[0], parts);
+  $('pfolder').value = '';
+};
+
+function projectFromServer(jid, j) {
+  return { isProject: true, file: null, name: j.filename, title: j.title, parts: [], sets: [], jobId: jid, status: j.status, url: j.url, result: j.result };
+}
+
+const some = (names, n = 3) => names.length <= n + 1 ? names.join(', ') : `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
+function projectNotes(it) {
+  if (!it.jobId) return it.alone ? [{ text: 'A single .als only finds samples that are still where Live saved them on this Mac. Drop the whole project folder to be sure', kind: 'warn' }] : [];
+  const r = it.status === 'done' && it.result, notes = [];
+  if (!r) return notes;
+  if (r.missing.length) notes.push({ text: `${plural(r.missing.length, 'sample')} missing: ${some(r.missing)}`, kind: 'warn' });
+  if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
+  const devices = Object.entries(r.rebuild).map(([n, k]) => k > 1 ? `${n} ×${k}` : n);
+  if (devices.length) notes.push({ text: `Ableton's own devices, to rebuild in FL: ${some(devices, 6)}` });
+  if (r.automation) notes.push({ text: `${plural(r.automation, 'automation lane')} didn't carry over` });
+  if (r.capped.length) notes.push({ text: `Louder than FL's faders go, so capped: ${some(r.capped)}` });
+  notes.push({ text: 'Conversion report.md in the project lists everything track by track' });
+  return notes;
+}
+
+function buildProject(it) {
+  const { top, locked } = rowShell(it, projects, 'Project', renderProjects);
+  const body = h('div', { className: 'body' }, top);
+  if (locked) {
+    it.bars = h('div', { className: 'bars flat' });
+    const meta = h('div'), acts = h('div', { className: 'acts' });
+    const button = (text, run) => { const b = h('button', { textContent: text }); b.onclick = run; acts.append(b); return b; };
+    const inFl = button('Open in FL Studio', () => openProject(it, 'fl'));
+    button('Show in Finder', () => openProject(it, 'finder'));
+    const again = button('Look for the samples again', () => convertAgain(it));
+    it.fields.push(() => {
+      const r = it.status === 'done' && it.result;
+      it.bars.hidden = !isWorking(it);
+      acts.hidden = !r;
+      if (!r) return meta.replaceChildren();
+      inFl.hidden = !r.flp; again.hidden = !r.missing.length;
+      meta.replaceChildren(metaLine([`${r.tempo} BPM`, plural(r.clips, 'clip'), plural(r.plugins, 'plugin'), r.output.replace(/^\/Users\/[^/]+/, '~')]));
+    });
+    body.append(it.bars, meta, acts);
+  } else if (it.sets.length > 1) {
+    const pick = h('select');
+    for (const p of it.sets) pick.add(new Option(p.replace(/\.als$/i, ''), p));
+    body.append(h('div', { className: 'fields' }, field(it, 'Live set', pick, { cls: 'full', get: () => it.pick, set: v => {
+      if (it.title === stem(it.pick.split('/').pop())) { it.title = stem(v.split('/').pop()); top.querySelector('.name').value = it.title; }
+      it.pick = v;
+    }, note: () => ({ text: 'Newest first' }) })));
+  }
+  body.append(it.notesBox);
+  it.sync = () => { fillStatus(it); it.fields.forEach(f => f()); setNotes(it, projectNotes(it)); };
+  return h('li', { className: 'row' + (locked ? ' locked' : '') }, body);
+}
+const renderProjects = () => syncList($('pqueue'), projects, buildProject);
+const syncProjects = () => { projects.forEach(it => it.sync && it.sync()); updateFrame(); };
+
+async function post(url, params, body) {
+  const resp = await fetch(url + '?' + new URLSearchParams(params), { method: 'POST', body });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || 'server said ' + resp.status);
+  return data;
+}
+async function sendProject(it) {
+  const batch = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
+  // Only the chosen set's own folder is needed, not other projects dropped along with it
+  const root = folderOf(it.pick), parts = it.parts.filter(p => p.path === it.pick || (p.path.startsWith(root) && !/\.als$/i.test(p.path)));
+  try {
+    for (const [k, p] of parts.entries()) {
+      it.status = `sending ${Math.floor(k / parts.length * 100)}%`; it.sync();
+      await post('/api/project/file', { batch, path: p.path, mtime: p.file.lastModified }, p.file);
+    }
+    const { id } = await post('/api/submit_project', { batch, filename: it.name, title: it.title.trim(), pick: it.pick,
+      save_to: $('psaveTo').value.trim(), zip: $('psaveAs').value === 'zip' ? '1' : '', samples: $('psamples').value });
+    it.jobId = id; it.status = 'queued';
+  } catch (e) {
+    it.status = 'error: ' + e.message;
+    say(`"${it.title}" wasn't sent: ${e.message}`, true);
+  }
+  renderProjects();
+}
+$('pstart').onclick = async () => {
+  const pending = projects.filter(it => !it.jobId);
+  sending = true; say(''); updateButtons();
+  try { for (const it of pending) await sendProject(it); }
+  finally { sending = false; renderProjects(); }
+};
+async function convertAgain(it) {
+  try {
+    await post('/api/project/again', { id: it.jobId, samples: $('psamples').value });
+    it.status = 'queued'; it.result = null; say(''); renderProjects();
+  } catch (e) { say(`Couldn't convert "${it.title}": ${e.message}`, true); }
+}
+const openProject = (it, what) => post('/api/project/open', { id: it.jobId, what }).catch(e => say(`Couldn't open "${it.title}": ${e.message}`, true));
+
+// ── What the converter knows about your plugins ──
+let infoLoaded = false;
+async function loadInfo() {
+  let r;
+  try { r = await (await fetch('/api/project/info')).json(); } catch (e) { return; }
+  infoLoaded = true;
+  $('psaveTo').placeholder = r.save_to; $('plearnFrom').placeholder = r.fl_projects;
+  $('pknown').textContent = `VST3 plugins keep their settings. The app has seen how FL stores ${plural(r.plugins.length, 'plugin')}; the rest usually work too.`;
+  $('pknown').title = r.plugins.join(', ');
+  const busy = /^reading/.test(r.learning), bad = /^error/.test(r.learning);
+  $('plearn').disabled = busy;
+  $('plearnStatus').textContent = busy ? r.learning.replace('reading', 'Reading your projects,') : r.learning.replace(/^error: ?/, '');
+  $('plearnStatus').classList.toggle('bad', bad);
+  if (busy) setTimeout(loadInfo, 1000);
+}
+$('plearn').onclick = async () => {
+  await post('/api/project/learn', { folder: $('plearnFrom').value.trim() }).catch(e => say(e.message, true));
+  loadInfo();
+};
+
 // ═══════════════ Page-wide ═══════════════
 function setMode(m) {
   mode = m;
-  for (const [id, on] of [['beatsMode', 'beats'], ['reelsMode', 'reels'], ['queue', 'beats'], ['rqueue', 'reels']]) $(id).hidden = m !== on;
+  for (const [k, v] of Object.entries(MODES)) { $(v.side).hidden = m !== k; $(v.ul).hidden = m !== k; }
   document.querySelectorAll('#modes button').forEach(b => {
     if (b.dataset.mode === m) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   try { localStorage.setItem('beat-uploader-mode', m); } catch (e) {}
   if (m === 'reels' && !channelsLoaded) loadChannels(false);
+  if (m === 'projects' && !infoLoaded) loadInfo();
   updateFrame();
 }
 document.querySelectorAll('#modes button').forEach(b => { b.onclick = () => setMode(b.dataset.mode); });
 
-// Files can be dropped anywhere; sound goes to Beats and video to Reels
+// Files can be dropped anywhere: sound goes to Beats, video to Reels, Live sets to Ableton to FL
 function addAny(files) {
   files = [...files];
   const audio = files.filter(f => AUDIO_RE.test(f.name)), video = files.filter(f => VIDEO_RE.test(f.name));
-  const other = files.filter(f => !audio.includes(f) && !video.includes(f));
+  const live = files.filter(f => /\.(als|zip)$/i.test(f.name)), packs = files.filter(f => /\.alp$/i.test(f.name));
+  const other = files.filter(f => ![audio, video, live, packs].some(l => l.includes(f)));
   if (audio.length && !video.length) setMode('beats');
   if (video.length && !audio.length) setMode('reels');
   if (audio.length) addFiles(audio);
   if (video.length) addReels(video);
-  if (audio.length || video.length) Scene.hit();
+  for (const f of live) addProject(f.name, [{ file: f, path: f.name }]);
+  if (audio.length || video.length || live.length) Scene.hit();
+  if (packs.length) {
+    setMode('projects');
+    say(`Only Live can open a Live Pack. Double-click ${packs[0].name} to unpack it, then drop that folder here`, true);
+  }
   if (other.length) say(`Can't use ${other.map(f => f.name).join(', ')}`, true);
 }
-for (const id of ['file', 'rfile']) $(id).onchange = () => { addAny($(id).files); $(id).value = ''; };
-const browse = () => $(mode === 'beats' ? 'file' : 'rfile').click();
+// Folders have to be picked out of the drop before the first await: the browser empties it afterwards
+async function addDrop(data) {
+  const entries = [...data.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()), files = [...data.files];
+  const folders = entries.filter(e => e && e.isDirectory), names = folders.map(e => e.name);
+  const loose = files.filter(f => !names.includes(f.name));
+  if (loose.length) addAny(loose);
+  for (const dir of folders) {
+    try { addProject(dir.name, await readFolder(dir)); Scene.hit(); }
+    catch (e) { say(`Couldn't read "${dir.name}": ${e.message}`, true); }
+  }
+}
+for (const id of ['file', 'rfile', 'pfile']) $(id).onchange = () => { addAny($(id).files); $(id).value = ''; };
+const browse = () => $(MODES[mode].input).click();
+$('browseFolder').onclick = e => { e.stopPropagation(); $('pfolder').click(); };
 $('frame').onclick = browse;                             // the button inside bubbles up to here
 $('addMore').onclick = browse;
 
@@ -883,20 +1068,20 @@ const setDrag = on => { if (dragging !== on) { dragging = on; if (on) Scene.hit(
 addEventListener('dragenter', e => { if (isFiles(e)) { e.preventDefault(); dragDepth++; setDrag(true); } });
 addEventListener('dragover', e => { if (isFiles(e)) e.preventDefault(); });
 addEventListener('dragleave', e => { if (isFiles(e) && --dragDepth <= 0) { dragDepth = 0; setDrag(false); } });
-addEventListener('drop', e => { if (isFiles(e)) { e.preventDefault(); dragDepth = 0; setDrag(false); addAny(e.dataTransfer.files); } });
+addEventListener('drop', e => { if (isFiles(e)) { e.preventDefault(); dragDepth = 0; setDrag(false); addDrop(e.dataTransfer); } });
 
 $('clearDone').onclick = async () => {
   await fetch('/api/clear', { method: 'POST' }).catch(() => {});
-  for (const list of [items, reels])
+  for (const list of [items, reels, projects])
     for (let i = list.length - 1; i >= 0; i--)
       if (list[i].jobId && (list[i].orphan || !isActive(list[i].status))) list.splice(i, 1);
-  render(); renderReels();
+  render(); renderReels(); renderProjects();
 };
 
 let pollTimer = null;
 $('quit').onclick = async () => {
-  const n = items.concat(reels).filter(it => it.jobId && !it.orphan && isActive(it.status)).length;
-  if (n && !confirm(`${n === 1 ? '1 upload is' : n + ' uploads are'} still going. Quitting stops ${n > 1 ? 'them' : 'it'}. Quit anyway?`)) return;
+  const n = items.concat(reels, projects).filter(it => it.jobId && !it.orphan && isActive(it.status)).length;
+  if (n && !confirm(`${n === 1 ? '1 job is' : n + ' jobs are'} still going. Quitting stops ${n > 1 ? 'them' : 'it'}. Quit anyway?`)) return;
   clearInterval(pollTimer);
   await fetch('/api/quit', { method: 'POST' }).catch(() => {});
   document.body.replaceChildren(h('div', { className: 'closed' }, h('h2', { textContent: 'Closed' }), h('p', { textContent: 'You can close this tab.' })));
@@ -915,11 +1100,12 @@ async function poll() {
   }
   if (serverLost) { serverLost = false; say('Connected again'); }
 
-  let beatsChanged = false, reelsChanged = false;
+  const kinds = { beat: [items, itemFromServer, render], reel: [reels, reelFromServer, renderReels], project: [projects, projectFromServer, renderProjects] };
+  const changed = new Set();
   if (instance !== data.instance) {
     if (instance !== null) {
-      // The app restarted: its job ids now mean different beats/reels.
-      for (const list of [items, reels])
+      // The app restarted: its job ids now mean something else.
+      for (const list of [items, reels, projects])
         for (let i = list.length - 1; i >= 0; i--) {
           const it = list[i];
           if (!it.jobId || it.orphan) continue;
@@ -928,22 +1114,22 @@ async function poll() {
           else list.splice(i, 1);
         }
       say('The app restarted. Anything unfinished is ready to send again');
-      beatsChanged = reelsChanged = true;
+      [render, renderReels, renderProjects].forEach(r => changed.add(r));
     }
     instance = data.instance;
   }
   for (const [id, j] of Object.entries(data.jobs)) {
-    const jid = +id, isReel = j.kind === 'reel', list = isReel ? reels : items;
+    const jid = +id, [list, fromServer, redraw] = kinds[j.kind];
     let it = list.find(x => x.jobId === jid && !x.orphan);
-    if (!it) { it = isReel ? reelFromServer(jid, j) : itemFromServer(jid, j); list.push(it); }   // e.g. after a reload
+    if (!it) { it = fromServer(jid, j); list.push(it); }   // e.g. after a reload
     else if (j.status === it.status && j.url === it.url) continue;
     if (j.status === 'done' && it.status !== 'done') Scene.hit();
     it.status = j.status; it.url = j.url;
-    if (!isReel) { it.scheme = j.scheme; it.beatstars = j.beatstars_url || it.beatstars; }
-    if (isReel) reelsChanged = true; else beatsChanged = true;
+    if (j.kind === 'beat') { it.scheme = j.scheme; it.beatstars = j.beatstars_url || it.beatstars; }
+    if (j.kind === 'project') it.result = j.result;
+    changed.add(redraw);
   }
-  if (beatsChanged) render();
-  if (reelsChanged) renderReels();
+  changed.forEach(r => r());
   serverLog = data.log;
   updateLog();
 }
@@ -951,9 +1137,10 @@ async function poll() {
 // ── Start ──
 remember('beat-uploader-opts', OPT_IDS, syncBeats);
 remember('beat-uploader-reel-opts', R_OPT_IDS, syncReels);
+remember('beat-uploader-project-opts', P_OPT_IDS, syncProjects);
 buildSchemes();
 Scene.init($('scene'));
-setMode((() => { try { return localStorage.getItem('beat-uploader-mode') === 'reels' ? 'reels' : 'beats'; } catch (e) { return 'beats'; } })());
+setMode((() => { try { const m = localStorage.getItem('beat-uploader-mode'); return MODES[m] ? m : 'beats'; } catch (e) { return 'beats'; } })());
 syncBeats(); syncReels();
 // Slots free up as posts go out: refresh the readout every few minutes
 setInterval(() => { if (mode === 'reels' && channelsLoaded) loadCapacity(); }, 3 * 60 * 1000);

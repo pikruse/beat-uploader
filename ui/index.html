@@ -9,9 +9,10 @@
 <body>
 <header class="top">
   <h1>Beat Uploader</h1>
-  <nav id="modes" aria-label="What to upload">
+  <nav id="modes" aria-label="What to do">
     <button data-mode="beats">Beats</button>
     <button data-mode="reels">Reels</button>
+    <button data-mode="projects">Ableton to FL</button>
   </nav>
   <button id="quit" class="text">Quit</button>
 </header>
@@ -26,10 +27,13 @@
       <p class="credit"><span id="credit"></span><span id="facts"></span></p>
       <div id="frameBars" class="bars" hidden></div>
       <button id="browse">Choose files</button>
+      <button id="browseFolder" hidden>Choose a folder</button>
     </div>
   </section>
   <input type="file" id="file" multiple accept="audio/*,.mp3,.wav,.flac,.aif,.aiff,.m4a,.ogg" hidden>
   <input type="file" id="rfile" multiple accept="video/*,.mp4,.mov,.m4v,.webm" hidden>
+  <input type="file" id="pfile" multiple accept=".als,.zip" hidden>
+  <input type="file" id="pfolder" webkitdirectory hidden>
 
   <div class="listHead" id="listHead" hidden>
     <span id="count"></span>
@@ -38,6 +42,7 @@
   </div>
   <ul id="queue" class="list"></ul>
   <ul id="rqueue" class="list" hidden></ul>
+  <ul id="pqueue" class="list" hidden></ul>
 
   <details class="activity">
     <summary>Activity <span id="lastLine"></span></summary>
@@ -150,6 +155,44 @@
     <p id="rcap" class="hint"></p>
     <div id="rnotice" class="notice" role="status"></div>
     <button id="rstart" class="primary"></button>
+  </div>
+</aside>
+
+<!-- ───────────── Ableton → FL settings ───────────── -->
+<aside id="projectsMode" hidden>
+  <section>
+    <h3>What to drop</h3>
+    <p class="hint">The Ableton project folder, a zip of it, or a single .als.</p>
+    <p class="hint">In Live, run File, Collect All and Save first. Otherwise samples kept outside the project are missing.</p>
+    <details class="help"><summary>I have an .alp file</summary>
+      <p>Only Live can open a Live Pack. Double-click it, choose where to unpack it, then drop that folder here.</p></details>
+  </section>
+
+  <section>
+    <h3>Save</h3>
+    <label class="f">As<select id="psaveAs">
+      <option value="folder">Folder, ready to open in FL</option>
+      <option value="zip">Zip, to send to someone</option></select></label>
+    <label class="f">In<input id="psaveTo" spellcheck="false"></label>
+  </section>
+
+  <section>
+    <h3>Missing samples</h3>
+    <label class="f">Also look in these folders<textarea id="psamples" rows="2" spellcheck="false" placeholder="~/Desktop/kits"></textarea></label>
+    <p class="hint">One per line. They're only searched when a sample isn't in the project.</p>
+  </section>
+
+  <section>
+    <h3>Plugins</h3>
+    <p class="hint" id="pknown"></p>
+    <label class="f">Your FL projects<input id="plearnFrom" spellcheck="false"></label>
+    <div class="acts"><button id="plearn" title="Reads your FL projects to see how FL stores each VST3 you use. Nothing in them is changed">Learn my plugins</button></div>
+    <p class="hint" id="plearnStatus" role="status"></p>
+  </section>
+
+  <div class="go">
+    <div id="pnotice" class="notice" role="status"></div>
+    <button id="pstart" class="primary"></button>
   </div>
 </aside>
 </main>
