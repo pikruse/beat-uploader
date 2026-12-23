@@ -71,6 +71,28 @@ class Samples:
                     self.index.setdefault(f, Path(root) / f)
         return self.index.get(name)
 
+    def stretched(self, channel, tempo):
+        """A sampler's time-stretched or pitch-shifted sample as a file of its own, since Simpler has no such setting."""
+        c, s = channel, self.get(channel)
+        if not s["seconds"]:
+            return s
+        length = c["stretch"] * c["stretch_times"] * 60 / tempo or s["seconds"]
+        speed, semitones, key = s["seconds"] / length, c["stretch_cents"] / 100, (c["sample"], round(length, 4), c["stretch_cents"], c["stretch_mode"])
+        if key not in self.used:
+            src, rate = self.folder / s["relative"], s["rate"]
+            if c["stretch_mode"] == 0:         # resampling: speed and pitch move together
+                y = audio._read(src, 0, 1e6, f",asetrate={round(rate * speed)},aresample={rate}")
+            else:
+                from pedalboard import time_stretch
+                y = time_stretch(np.ascontiguousarray(audio._read(src, 0, 1e6).T), rate, stretch_factor=speed, pitch_shift_in_semitones=semitones).T
+            n = sum(isinstance(k, tuple) and len(k) == 4 for k in self.used) + 1
+            out = self.folder / "Samples" / "Processed" / "Stretch" / f"{s['name']} {n}.wav"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            audio._write(out, y, rate)
+            name = f"Samples/Processed/Stretch/{out.name}"
+            self.used[key] = {**s, "name": out.stem, "relative": name, "path": f"{self.home}/{name}", "frames": len(y), "seconds": len(y) / rate, "peak": float(np.abs(y).max(initial=0)) or 1.0}
+        return self.used[key]
+
     def get(self, channel, reverse=False):
         """The sample as Live needs it, or a stand-in when the file can't be found."""
         path = channel["sample"] or ""
@@ -246,7 +268,8 @@ class Arrangement:
 
     def _sampler(self, c, clips):
         """The Simpler for one sampler channel, set up to play its notes the way FL does."""
-        s = self.samples.get(c)
+        bent = c["stretch"] or c["stretch_times"] != 1 or c["stretch_cents"] and c["stretch_mode"] != 0
+        s = self.samples.stretched(c, self.tempo) if bent else self.samples.get(c)
         env, notes = c["envelope"], sorted((n for k in clips for n in k["notes"] if not n["slide"]), key=lambda n: n["start"])
         beats = lambda n: s["seconds"] * 2 ** ((c["root"] - n["key"]) / 12) * self.tempo / 60
         chokes = c["mono"] or bool(c["cut"][0] and c["cut"][0] == c["cut"][1])
@@ -260,8 +283,6 @@ class Arrangement:
             follow, gain = 1.0, gain * 127 / 100
         cents = c["cents"] + (c["stretch_cents"] if c["stretch_mode"] == 0 else 0)
         semitones = round(cents / 100)
-        if c["stretch"] or c["stretch_cents"] and c["stretch_mode"] != 0:
-            self.rep["notes"].append(f"{c['name']}: time-stretching inside a sampler isn't carried over")
         if c["cut"][0] != c["cut"][1] and any(c["cut"]):
             self.rep["notes"].append(f"{c['name']}: its cut group with other channels isn't carried over (a Drum Rack choke group does the same)")
         if env and (env["hold"] > 2 or env["sustain"] > 0.99):
@@ -460,10 +481,15 @@ class Arrangement:
                 r[DIRECT] = r.pop(0)
             returns += [d for d in r if d != main[i] and d not in returns]
         for d in returns[MAX_RETURNS:]:
-            self.rep["notes"].append(f"Live allows {MAX_RETURNS} returns, so sends to insert {d} are left out")
-        returns = sorted(returns[:MAX_RETURNS])
+            self.rep["notes"].append(f"Live allows {MAX_RETURNS} returns, so sends to {self._insert_name(d)} are left out")
+        returns = returns[:MAX_RETURNS]
+        for d in returns:                      # grows while it runs
+            # a return can't play into a group, only into another return, so its bus has to be one as well
+            if main.get(d) and main[d] not in returns and len(returns) < MAX_RETURNS:
+                returns.append(main[d])
+        returns.sort()
         for d in returns:
-            if main.get(d):
+            if main.get(d) and main[d] not in returns:
                 self.rep["notes"].append(f"{self._insert_name(d)} is a return here and goes to the master. In FL it goes on to {self._insert_name(main[d])}")
         return routes, main, returns
 
@@ -641,7 +667,6 @@ class Arrangement:
             ins = song["inserts"][i]
             t = {"kind": "return", "name": self._insert_name(i), "color": als_write.color_index(ins["color"]) if ins["color"] else 13, "on": True, "devices": []}
             self._fade(t, i)
-            t.pop("output", None)
             self._effects(t, i)
             returns.append(t)
         self._effects({**self.live_main, "name": "Main"}, 0)      # shares the devices list
