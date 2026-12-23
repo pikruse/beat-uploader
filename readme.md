@@ -156,6 +156,8 @@ plugin settings. The app works out the direction itself.
 
 - **Save as:** a folder that opens straight away, or a zip to send to someone. It goes to
   `~/Downloads` unless you pick another folder. An earlier conversion is never overwritten.
+- **Extract an Ableton zip before opening it.** From inside the zip, Live can't find the
+  samples. A note in the zip says so, and which set to open.
 - **Missing samples:** list your kit folders under *Also look in these folders* and press
   *Look for the samples again*.
 - **What didn't carry over** is in the project's `Conversion report.md`, per track.

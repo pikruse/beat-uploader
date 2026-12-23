@@ -710,6 +710,15 @@ def _report(title, song, results):
     return "\n".join(L) + "\n"
 
 
+def _read_me(name, results):
+    """Goes at the top of a zip: a set opened from inside one can't find its samples."""
+    L = ["Extract this whole zip before you open anything. If you open the set from inside the zip,", "Live can't find the samples.", "",
+         f'Then go into "{name} Project" and open "{results[0][0]}.als" in Live 12.']
+    if len(results) > 1:
+        L += ["", "The other sets are the FL project's other arrangements:"] + [f"- {label}.als" for label, _ in results[1:]]
+    return "\r\n".join(L) + "\r\n"
+
+
 def convert(source, save_to, title=None, extra=(), as_zip=False, log=print, progress=lambda f: None, should_stop=lambda: False):
     """Convert one FL project. See src/daw/convert.py for the arguments and what comes back."""
     source, save_to = Path(source), Path(save_to).expanduser()
@@ -764,12 +773,15 @@ def convert(source, save_to, title=None, extra=(), as_zip=False, log=print, prog
         (out / "Conversion report.md").write_text(_report(name, song, results), encoding="utf-8")
         (out / "_bridge").mkdir()
         shutil.copyfile(flp, out / "_bridge" / "source.flp")
-        save_zip(out, dest, f"{name} Project") if as_zip else shutil.copytree(out, dest)
+        if as_zip:
+            save_zip(out, dest, f"{name} Project", {"READ ME FIRST.txt": _read_me(name, results)})
+        else:
+            shutil.copytree(out, dest)
     rep = results[0][1]
     clips = rep["midi"] + rep["audio"]
     log(f"  {clips} clips, {rep['moved']} plugins, {len(samples.missing)} missing samples, {len(results)} set{'s' * (len(results) > 1)} → {dest}")
     return {"to": "live", "output": str(dest), "open": None if as_zip else str(dest / f"{name}.als"), "set": flp.name, "tempo": song["tempo"], "clips": clips, "plugins": rep["moved"],
-            "missing": sorted(samples.missing), "absent": sorted(set(rep["stuck"])), "rebuild": {k: v for k, v in rep["rebuild"].items() if v},
+            "main": f"{results[0][0]}.als", "missing": sorted(samples.missing), "absent": sorted(set(rep["stuck"])), "rebuild": {k: v for k, v in rep["rebuild"].items() if v},
             "automation": sum(what == "not carried over" for _, what in rep["automation"]), "capped": rep["capped"], "sets": len(results)}
 
 

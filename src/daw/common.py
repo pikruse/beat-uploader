@@ -47,10 +47,12 @@ def free_path(folder, name, suffix=""):
     return p
 
 
-def save_zip(folder, dest, inside=""):
-    """Zip a folder, appearing under its final name only once it's complete."""
+def save_zip(folder, dest, inside="", notes=None):
+    """Zip a folder, appearing under its final name only once it's complete. notes: {file name: text} to put beside it."""
     part = dest.with_name(dest.name + ".part")
     with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(p for p in folder.rglob("*") if p.is_file()):
             z.write(f, Path(inside) / f.relative_to(folder))
+        for name, text in (notes or {}).items():
+            z.writestr(name, text)
     os.replace(part, dest)

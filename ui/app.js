@@ -916,7 +916,8 @@ function projectNotes(it) {
   const r = it.status === 'done' && it.result, notes = [];
   if (!r) return notes;
   const toLive = r.to === 'live';
-  if (toLive) notes.push({ text: 'Opens in Live 12' + (r.sets > 1 ? `. ${r.sets} sets, one for each FL arrangement` : '') });
+  if (toLive && !r.open) notes.push({ text: "Extract the zip before opening the set, or Live can't find the samples", kind: 'warn' });
+  if (toLive) notes.push({ text: r.sets > 1 ? `Open ${r.main} in Live 12. The other ${r.sets > 2 ? r.sets - 1 + ' sets are' : 'set is'} the FL project's other arrangement${r.sets > 2 ? 's' : ''}` : 'Opens in Live 12' });
   if (r.missing.length) notes.push({ text: `${plural(r.missing.length, 'sample')} missing: ${some(r.missing)}`, kind: 'warn' });
   if (r.absent.length && toLive) notes.push({ text: `Settings that can't move to Ableton: ${some(r.absent, 5)}`, kind: 'warn' });
   else if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
