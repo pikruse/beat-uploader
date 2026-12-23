@@ -1,8 +1,9 @@
 # src/daw/convert.py
-"""Ableton Live project → FL Studio project.
+"""Ableton Live project → FL Studio project, and the entry point for both directions.
 
-convert() takes a Live project folder, a zip of one, or a bare .als and writes either a
-folder (opens straight in FL) or a zip (to send to someone). Loops and trims are flattened
+convert() looks at what it's given. An FL Studio zip or .flp goes to fl_to_live.py. A Live
+project folder, a zip of one, or a bare .als is converted here, to either a folder (opens
+straight in FL) or a zip (to send to someone). Loops and trims are flattened
 into patterns so FL plays what Live plays, each audio clip is rendered with its warp and
 pitch, and VST3 plugins keep their settings. What can't cross over is listed in the result
 and in "Conversion report.md".
@@ -11,18 +12,15 @@ and in "Conversion report.md".
 """
 import argparse
 import json
-import math
-import os
 import re
 import shutil
 import tempfile
-import time
 import zipfile
 from pathlib import Path
 
 from . import als, audio, flp, vstpreset, wrapper
+from .common import Cancelled, clean, db, free_path, save_zip, unpack
 
-MAX_UNPACKED = 8 << 30        # refuse zips that unpack to more than this
 MAX_INSERTS = 125             # FL's mixer, not counting the master
 MAX_SLOTS = 10
 # Live's internal device names → what the user sees in Live
@@ -30,19 +28,6 @@ LIVE_NAMES = {"Eq8": "EQ Eight", "AutoFilter2": "Auto Filter", "GlueCompressor":
               "SpectrumAnalyzer": "Spectrum", "MidiArpeggiator": "Arpeggiator", "MxDeviceAudioEffect": "Max for Live effect",
               "MxDeviceInstrument": "Max for Live instrument", "MxDeviceMidiEffect": "Max for Live MIDI effect", "Compressor2": "Compressor",
               "FilterEQ3": "EQ Three", "InstrumentVector": "Wavetable", "UltraAnalog": "Analog", "MultiSampler": "Sampler"}
-
-
-class Cancelled(Exception):
-    pass
-
-
-def clean(name):
-    """A name that is safe for files on macOS and Windows."""
-    return re.sub(r"\s+", " ", re.sub(r"[^\w .-]", " ", name)).strip(" .") or "untitled"
-
-
-def db(gain):
-    return 20 * math.log10(gain) if gain > 0 else -math.inf
 
 
 # ── Live model → FL song ─────────────────────────────────────
@@ -190,47 +175,39 @@ def _report(model, song, rep):
 
 # ── Entry point ──────────────────────────────────────────────
 
-def _unpack(path, into):
-    with zipfile.ZipFile(path) as z:
-        if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED:
-            raise ValueError("this zip is too large to unpack")
-        for i in z.infolist():
-            if Path(i.filename).suffix.lower() in audio.AUDIO_EXTS | {".als"} and "__MACOSX" not in i.filename:
-                out = Path(z.extract(i, into))     # extract() drops absolute paths and ".."
-                stamp = max(0, _zip_time(i))
-                os.utime(out, (stamp, stamp))
-
-
-def _zip_time(info):
-    try:
-        return time.mktime(info.date_time + (0, 0, -1))
-    except (OverflowError, ValueError):
-        return 0
-
-
 def find_sets(folder):
     """The Live sets in a project folder, newest first, without Live's own backups."""
     found = [p for p in Path(folder).rglob("*.als") if "Backup" not in p.relative_to(folder).parts and not p.name.startswith("._")]
     return sorted(found, key=lambda p: -p.stat().st_mtime)
 
 
-def _free_path(folder, name, suffix=""):
-    """Never overwrite an earlier conversion: it may have been worked on since."""
-    n, p = 1, Path(folder) / f"{name}{suffix}"
-    while p.exists():
-        n += 1
-        p = Path(folder) / f"{name} {n}{suffix}"
-    return p
+def is_fl(source):
+    """Is this an FL Studio project rather than a Live one?"""
+    if source.is_dir():
+        names = [p.name for p in source.rglob("*")]
+    elif source.suffix.lower() == ".zip":
+        try:
+            with zipfile.ZipFile(source) as z:
+                names = [n for n in z.namelist() if "__MACOSX" not in n]
+        except (zipfile.BadZipFile, OSError):
+            raise ValueError("this zip is damaged or isn't a zip")
+    else:
+        names = [source.name]
+    names = [n.lower() for n in names]
+    return any(n.endswith(".flp") for n in names) and not any(n.endswith(".als") for n in names)
 
 
 def convert(source, save_to, title=None, pick=None, extra=(), as_zip=False, log=print, progress=lambda f: None, should_stop=lambda: False):
-    """Convert one Live project.
+    """Convert one project, to the other program.
 
-    source: project folder, zip or .als · pick: which .als when there are several (path inside the project)
+    source: Live project folder, zip or .als, or an FL Studio zip or .flp · pick: which .als when there are several (path inside the project)
     extra: more folders to search for missing samples
-    Returns {output, flp, set, tempo, clips, plugins, missing, absent, rebuild, automation, capped}.
+    Returns {to: "fl" or "live", output, open (the project file, or None for a zip), set, tempo, clips, plugins, missing, absent, rebuild, automation, capped}.
     """
     source, save_to = Path(source), Path(save_to).expanduser()
+    if is_fl(source):
+        from . import fl_to_live
+        return fl_to_live.convert(source, save_to, title, extra, as_zip, log, progress, should_stop)
     with tempfile.TemporaryDirectory(prefix="live-to-fl-") as tmp:
         tmp = Path(tmp)
         if source.is_dir() or source.suffix.lower() == ".zip":
@@ -238,12 +215,12 @@ def convert(source, save_to, title=None, pick=None, extra=(), as_zip=False, log=
             if source.is_file():
                 root = tmp / "in"
                 try:
-                    _unpack(source, root)
+                    unpack(source, root, audio.AUDIO_EXTS | {".als"})
                 except zipfile.BadZipFile:
                     raise ValueError("this zip is damaged or isn't a zip")
             sets = find_sets(root) if root.exists() else []
             if not sets:
-                raise ValueError("there's no Live set (.als) in here")
+                raise ValueError("there's no Live set (.als) or FL Studio project (.flp) in here")
             if pick:
                 sets = [p for p in sets if p.relative_to(root).as_posix() == pick] or sets
             if len(sets) > 1 and not pick:
@@ -260,29 +237,25 @@ def convert(source, save_to, title=None, pick=None, extra=(), as_zip=False, log=
         (out / "_bridge").mkdir(parents=True)
         song, rep = _build(model, audio.Finder(source.parent, extra), out, wrapper.load_templates(), progress, should_stop)
         save_to.mkdir(parents=True, exist_ok=True)
-        dest = _free_path(save_to, name, " - FL.zip" if as_zip else "")
+        dest = free_path(save_to, name, " - FL.zip" if as_zip else "")
         # FL looks a missing file up by name inside the zip, so there the folder only has to be a full path
         song["sample_root"] = f"/Users/Shared/live-to-fl/{name}" if as_zip else str(dest.resolve())
         (out / f"{name}.flp").write_bytes(flp.write(song))
         (out / "Conversion report.md").write_text(_report(model, song, rep), encoding="utf-8")
         shutil.copyfile(source, out / "_bridge" / "source.als")
         if as_zip:
-            part = dest.with_name(dest.name + ".part")
-            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
-                for f in sorted(p for p in out.rglob("*") if p.is_file()):
-                    z.write(f, f.relative_to(out))
-            os.replace(part, dest)
+            save_zip(out, dest)
         else:
             shutil.copytree(out, dest)
     log(f"  {len(song['patterns'])} patterns, {len(song['items'])} clips, {rep['plugins']} plugins, {len(rep['missing'])} missing samples → {dest}")
-    return {"output": str(dest), "flp": None if as_zip else str(dest / f"{name}.flp"), "set": source.name, "tempo": model["tempo"],
+    return {"to": "fl", "output": str(dest), "open": None if as_zip else str(dest / f"{name}.flp"), "set": source.name, "tempo": model["tempo"],
             "clips": len(song["items"]), "plugins": rep["plugins"], "missing": sorted(rep["missing"]), "absent": rep["absent"],
             "rebuild": rep["rebuild"], "automation": len(rep["automation"]), "capped": rep["capped"]}
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Ableton Live project → FL Studio project")
-    ap.add_argument("source", help="project folder, zip of one, or .als")
+    ap = argparse.ArgumentParser(description="Convert between Ableton Live and FL Studio projects")
+    ap.add_argument("source", help="Live project folder, zip or .als, or FL Studio zip or .flp")
     ap.add_argument("--save-to", default=".", help="folder to save in (default: here)")
     ap.add_argument("--zip", action="store_true", help="make a zip to send instead of a folder")
     ap.add_argument("--samples", nargs="*", default=[], metavar="FOLDER", help="more folders to search for missing samples")

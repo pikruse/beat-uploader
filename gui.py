@@ -14,8 +14,8 @@ and scheduled as an Instagram Reel (normal or trial), a TikTok and a YouTube
 Short (see buffer_uploader.py). Reels have their own queue, so they never
 wait behind a beat render.
 
-Convert mode: drop an Ableton Live project (folder, zip or .als) and get an
-FL Studio project back (see src/daw/convert.py). Also has its own queue.
+Convert mode: drop an Ableton Live project and get an FL Studio project back,
+or the other way around (see src/daw/convert.py). Also has its own queue.
 
 Background mode: once beats are queued you can close the tab. Processing
 continues (the Mac is kept awake, a notification fires per beat), and the
@@ -40,6 +40,7 @@ import time
 import uuid
 import webbrowser
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -60,7 +61,7 @@ _log_lines = []
 _lock = threading.Lock()
 _job_queue = queue.Queue()        # beats (render + upload, slow)
 _reel_queue = queue.Queue()       # reels (Buffer upload + posts)
-_project_queue = queue.Queue()    # Ableton projects to convert (seconds each)
+_project_queue = queue.Queue()    # Ableton and FL projects to convert (seconds each)
 _job_ids = itertools.count(1)
 _stop = threading.Event()
 _instance = uuid.uuid4().hex[:8]   # lets an open page notice an app restart
@@ -548,16 +549,17 @@ def _reel_worker():
     awake.off()
 
 
-# ── Project worker (Ableton Live → FL Studio) ────────────────
+# ── Project worker (Ableton Live ↔ FL Studio) ────────────────
 
 FL_PROJECTS = "~/Documents/Image-Line/FL Studio/Projects"
-PROJECT_EXTS = (".als", ".zip", ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a")
+PROJECT_EXTS = (".als", ".flp", ".zip", ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a")
 BATCH_ID = re.compile(r"^[0-9a-f]{16}$")
 _learning = {"status": ""}        # "reading 40%" while learning plugins, then how it went
 
 
-def _default_save_folder():
-    return f"{FL_PROJECTS}/From Ableton" if os.path.isdir(os.path.expanduser(FL_PROJECTS)) else "~/Downloads"
+def _default_save_folders():
+    """Where conversions go when no folder is given, by what they become."""
+    return {"fl": f"{FL_PROJECTS}/From Ableton" if os.path.isdir(os.path.expanduser(FL_PROJECTS)) else "~/Downloads", "live": "~/Downloads"}
 
 
 def _friendly(e):
@@ -579,15 +581,16 @@ def _project_worker():
             continue
         _set_status(job_id, "converting")
         try:
-            from src.daw.convert import convert    # heavy import, deferred
+            from src.daw.convert import convert, is_fl    # heavy import, deferred
+            save_to = job["save_to"] or os.path.expanduser(_default_save_folders()["live" if is_fl(Path(job["source"])) else "fl"])
             result = convert(
-                job["source"], job["save_to"], title=job["title"], pick=job["pick"],
+                job["source"], save_to, title=job["title"], pick=job["pick"],
                 extra=job["samples"], as_zip=job["as_zip"], log=_log,
                 progress=lambda f: _set_status(job_id, f"converting {int(f * 100)}%"),
                 should_stop=_stop.is_set)
             with _lock:
                 _jobs[job_id].update(status="done", url=result["output"], result=result)
-            _notify(f"✓ {job['title']} converted to FL Studio")
+            _notify(f"✓ {job['title']} converted to {'Ableton Live' if result['to'] == 'live' else 'FL Studio'}")
         except Exception as e:
             if _stop.is_set():
                 _set_status(job_id, "cancelled")
@@ -612,14 +615,15 @@ def _learn_plugins(folder):
 
 
 def _open_project(job, what):
-    """Open a converted project in FL Studio, or show it in Finder."""
+    """Open a converted project in its program, or show it in Finder."""
     result = job.get("result") or {}
-    path = result.get("flp") if what == "fl" else result.get("output")
+    path = result.get("open") if what == "open" else result.get("output")
     if not path or not os.path.exists(path):
         _bad("it isn't there any more. Convert it again")
     if sys.platform != "darwin":
         _bad("only works on a Mac")
-    subprocess.Popen(["/usr/bin/open", path] if what == "fl" else ["/usr/bin/open", "-R", path])
+    if subprocess.run(["/usr/bin/open", path] if what == "open" else ["/usr/bin/open", "-R", path], capture_output=True).returncode:
+        _bad(f"nothing on this Mac opens {os.path.splitext(path)[1]} files" if what == "open" else "Finder couldn't show it")
 
 
 def _buffer_capacity():
@@ -768,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/project/info":
             from src.daw.wrapper import known_plugins
             self._json({"plugins": known_plugins(), "learning": _learning["status"],
-                        "save_to": _default_save_folder(), "fl_projects": FL_PROJECTS})
+                        "save_to": _default_save_folders(), "fl_projects": FL_PROJECTS})
         elif path == "/api/busy":           # used by the .app's quit handler
             self._send(str(_busy_count()), "text/plain")
         else:
@@ -927,7 +931,7 @@ class Handler(BaseHTTPRequestHandler):
         if any(p in ("", ".", "..") or "\\" in p or "\0" in p for p in parts):
             _bad("bad file name")
         if os.path.splitext(parts[-1])[1].lower() not in PROJECT_EXTS:
-            _bad(f"{parts[-1]} isn't part of a Live project")
+            _bad(f"{parts[-1]} isn't part of an Ableton or FL project")
         path = os.path.join(self._batch_dir(q), *parts)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self._write_body(path, parts[-1], size)
@@ -941,10 +945,10 @@ class Handler(BaseHTTPRequestHandler):
             top = os.listdir(folder)
         except OSError:
             _bad("nothing was uploaded")
-        filename = os.path.basename(q.get("filename", "")) or "Live project"
+        filename = os.path.basename(q.get("filename", "")) or "Project"
         title = q.get("title", "").strip() or os.path.splitext(filename)[0]
-        save_to = os.path.expanduser(q.get("save_to", "").strip() or _default_save_folder())
-        if not os.path.isabs(save_to):
+        save_to = os.path.expanduser(q.get("save_to", "").strip())
+        if save_to and not os.path.isabs(save_to):
             _bad("the save folder must be a full path, like ~/Documents/Beats")
         zips = [f for f in top if f.lower().endswith(".zip")]
         job_id = next(_job_ids)
@@ -965,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             _jobs[job_id] = job
         _project_queue.put(job_id)
-        _log(f"Queued for FL Studio: {title} ({filename})")
+        _log(f"Queued to convert: {title} ({filename})")
         return job_id
 
     def _project_job(self, q):

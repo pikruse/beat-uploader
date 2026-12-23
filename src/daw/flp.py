@@ -1,8 +1,9 @@
 # src/daw/flp.py
-"""FL Studio .flp events: a small writer and an independent reader.
+"""FL Studio .flp events: a small writer, and the event splitter everything else reads with.
 
 An .flp is a header plus a flat list of (id, value) events. The id range fixes the size:
-0-63 one byte, 64-127 two, 128-191 four, 192-255 a varint length followed by data.
+0-63 one byte, 64-127 two, 128-191 four, 192-255 a varint length followed by data. Event 172
+(new in FL 2025) breaks that rule: it is a single byte.
 
 The writer targets the FL 20.8 layout on purpose: 32-byte playlist records, the smallest
 and longest-documented variant. (FL 21 uses 60 bytes, 2024/25 80, 2026 88.) FL Studio 2026
@@ -212,7 +213,7 @@ def events(blob):
         eid = blob[pos]
         pos += 1
         if eid < 192:
-            n = 1 if eid < 64 else 2 if eid < 128 else 4
+            n = 1 if eid < 64 or eid == 172 else 2 if eid < 128 else 4
             value = int.from_bytes(blob[pos:pos + n], "little")
         else:
             n = shift = 0
@@ -236,54 +237,3 @@ def stride(blob, version):
         if blob and len(blob) % size == 0 and all(blob[o + 4:o + 6] == b"\0\x50" for o in range(0, len(blob), size)):
             return size
     raise ValueError(f"unknown playlist record size in FL {version}")
-
-
-def read(blob):
-    """The start of the FL -> Ableton direction: enough of an .flp to rebuild an arrangement."""
-    ppq = struct.unpack_from("<H", blob, 12)[0]
-    song = {"ppq": ppq, "version": "", "tempo": None, "patterns": {}, "channels": {}, "items": [], "inserts": {}, "header_channels": struct.unpack_from("<H", blob, 10)[0]}
-    text = lambda v: v.decode("utf-16-le").rstrip("\0")
-    pat = chan = None
-    pending, in_mixer = None, False
-    ins, cur = 0, {"name": "", "routes": [], "on": True, "slots": {}}
-    for eid, v in events(blob):
-        if eid == 199: song["version"] = v.rstrip(b"\0").decode("ascii")
-        elif eid == 156: song["tempo"] = v / 1000
-        elif eid == 65: pat = song["patterns"].setdefault(v, {"name": "", "notes": []})
-        elif eid == 193: pat["name"] = text(v)
-        elif eid == 224:
-            for o in range(0, len(v), 24):
-                t, _, ch, d, key, _, _, _, _, _, _, vel, _, _ = struct.unpack_from("<IHHIHHBBBBBBBB", v, o)
-                pat["notes"].append((t / ppq, d / ppq, key, vel, ch))
-        elif eid == 64: chan = song["channels"].setdefault(v, {"name": "", "type": 0, "insert": 0, "sample": None})
-        elif eid == 21: chan["type"] = v
-        elif eid == 22: chan["insert"] = v
-        elif eid == 203 and chan is not None and not in_mixer: chan["name"] = text(v)
-        elif eid == 213 and in_mixer: pending = v
-        elif eid == 213 and chan is not None: chan["plugin"] = v
-        elif eid == 218 and chan is not None: chan.setdefault("envelopes", []).append(v)
-        elif eid == 100: in_mixer = True
-        elif eid == 98:
-            if pending is not None: cur["slots"][v] = pending
-            pending = None
-        elif eid == 196: chan["sample"] = text(v)
-        elif eid == 233 and v:
-            size = stride(v, song["version"])
-            for o in range(0, len(v), size):
-                pos, _, idx, length, track, _, _, flags = struct.unpack_from("<IHHIHHHH", v, o)
-                song["items"].append({"start": pos / ppq, "end": (pos + length) / ppq, "row": TRACKS - 1 - track, "muted": bool(flags & MUTED),
-                                      **({"pattern": idx - PATTERN_BASE} if idx > PATTERN_BASE else {"channel": idx})})
-        elif eid == 204: cur["name"] = text(v)
-        elif eid == 236: cur["on"] = bool(struct.unpack_from("<I", v, 4)[0] & 8)
-        elif eid == 235: cur["routes"] = [i for i, b in enumerate(v) if b]
-        elif eid == 147:
-            song["inserts"][ins] = cur
-            ins, cur = ins + 1, {"name": "", "routes": [], "on": True, "slots": {}}
-        elif eid == 225:
-            for o in range(0, len(v), 12):
-                _, event, x = struct.unpack_from("<IIi", v, o)
-                target = song["inserts"].get((event >> 22) & 0x7F)
-                if target is not None:
-                    slot, pid = (event >> 16) & 0x3F, event & 0xFFFF
-                    target.setdefault("params", {})[pid if pid >= 0x1F40 else (slot, pid)] = x
-    return song
