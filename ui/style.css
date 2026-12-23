@@ -67,8 +67,8 @@ main {
 #facts { font-weight: 600; }
 #prompt { position: absolute; top: 22px; left: 28px; font-size: 16px; font-weight: 600; }
 #frameBars { height: 30px; margin-top: 12px; }
-#browse { margin-top: 20px; border-color: currentColor; }
-#frame:not(.tall) #browse { display: none; }
+#browse, #browseFolder { margin: 20px 8px 0 0; border-color: currentColor; }
+#frame:not(.tall) :is(#browse, #browseFolder) { display: none; }
 
 /* A beat's loudness, bar by bar; --p is how far along it is */
 .bars {
@@ -127,7 +127,7 @@ h3 { font-size: 16px; font-weight: 600; }
   position: sticky; bottom: 0; margin-top: auto; padding: 14px 0 20px; background: var(--bg);
   border-top: 1px solid var(--rule); display: grid; gap: 10px;
 }
-.notice:empty, #rcap:empty, #rkwSummary:empty, #lastLine:empty { display: none; }
+.notice:empty, #plearnStatus:empty, #rcap:empty, #rkwSummary:empty, #lastLine:empty { display: none; }
 .notice { font-size: 13px; overflow-wrap: anywhere; }
 .notice.bad { color: var(--bad); font-weight: 600; }
 

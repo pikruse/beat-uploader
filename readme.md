@@ -148,6 +148,36 @@ Setup (once):
 - Buffer limits: 1 GB per video; on the free plan 600 API calls/day
   (a reel = about 3–5 calls).
 
+## Ableton to FL
+
+Click **Ableton to FL** at the top of the page and drop an Ableton Live project:
+its folder, a zip of it, or a single `.als`. You get an FL Studio project with
+the same patterns, playlist, mixer routing, samples and VST3 settings.
+
+In Live, run *File → Collect All and Save* first, so samples from other folders
+come along. A Live Pack (`.alp`) can only be opened by Live: double-click it to
+unpack it, then drop the folder.
+
+- **Save as:** a folder that opens straight in FL (*Open in FL Studio*), or a zip
+  to send to someone. An earlier conversion is never overwritten.
+- **Several sets in one folder:** pick one in its row, newest first. `Backup` is
+  ignored.
+- **Missing samples:** list your kit folders under *Also look in these folders*
+  and press *Look for the samples again*. A sample only counts as found when its
+  name and size both match.
+- **Plugins:** VST3 settings are copied exactly. *Learn my plugins* reads your own
+  FL projects (read-only) to see how FL stores each plugin you use, and keeps that
+  in `~/Library/Application Support/Beat Uploader/plugins.json`. Plugins it hasn't
+  seen get a generic record. Ones that aren't installed are listed; install them
+  and reopen the project, their settings are kept.
+- **Doesn't carry over:** Ableton's own devices, Max for Live, automation and
+  sidechain routing. `Conversion report.md` in the project lists them per track.
+- **How it plays the same:** loops and trims become patterns that hold exactly what
+  is heard, and each audio clip is rendered with its warp, pitch, gain and fades.
+
+`python -m src.daw.convert "My Project" --save-to ~/Beats` does the same from the
+command line.
+
 ## The video
 
 - **Song structure:** intros, drops and breakdowns are found from the low end
@@ -208,4 +238,6 @@ unless overridden with `--bpm` / `--key`.
 - `youtube_uploader.py` — YouTube Data API v3 upload + thumbnail
 - `beatstars_uploader.py` — BeatStars Studio automation (Playwright + Chrome)
 - `buffer_uploader.py` — Buffer API: upload a video, schedule Reels / TikToks / Shorts
+- `src/daw/` — Ableton → FL Studio: `als.py` reads Live sets, `flp.py` writes FL
+  projects, `wrapper.py` handles plugins, `audio.py` samples, `convert.py` ties it together
 - `utils.py` — title/description (SEO) templates
