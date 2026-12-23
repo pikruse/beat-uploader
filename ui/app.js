@@ -1006,7 +1006,7 @@ async function loadInfo() {
   let r;
   try { r = await (await fetch('/api/project/info')).json(); } catch (e) { return; }
   infoLoaded = true;
-  $('psaveHint').textContent = `Left empty: FL projects go to ${r.save_to.fl}, Ableton projects to ${r.save_to.live}`; $('plearnFrom').placeholder = r.fl_projects;
+  $('psaveTo').placeholder = r.save_to; $('plearnFrom').placeholder = r.fl_projects;
   $('pknown').textContent = `VST3 plugins keep their settings. The app has seen how FL stores ${plural(r.plugins.length, 'plugin')}; the rest usually work too.`;
   $('pknown').title = r.plugins.join(', ');
   const busy = /^reading/.test(r.learning), bad = /^error/.test(r.learning);

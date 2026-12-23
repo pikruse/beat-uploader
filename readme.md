@@ -154,8 +154,8 @@ Click **Ableton ↔ FL** at the top of the page and drop a project from either p
 You get one for the other, with the same notes, arrangement, mixer routing, samples and
 plugin settings. The app works out the direction itself.
 
-- **Save as:** a folder that opens straight away, or a zip to send to someone. An earlier
-  conversion is never overwritten.
+- **Save as:** a folder that opens straight away, or a zip to send to someone. It goes to
+  `~/Downloads` unless you pick another folder. An earlier conversion is never overwritten.
 - **Missing samples:** list your kit folders under *Also look in these folders* and press
   *Look for the samples again*.
 - **What didn't carry over** is in the project's `Conversion report.md`, per track.

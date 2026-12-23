@@ -40,7 +40,6 @@ import time
 import uuid
 import webbrowser
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -552,14 +551,10 @@ def _reel_worker():
 # ── Project worker (Ableton Live ↔ FL Studio) ────────────────
 
 FL_PROJECTS = "~/Documents/Image-Line/FL Studio/Projects"
+SAVE_FOLDER = "~/Downloads"       # where conversions go when no folder is given
 PROJECT_EXTS = (".als", ".flp", ".zip", ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a")
 BATCH_ID = re.compile(r"^[0-9a-f]{16}$")
 _learning = {"status": ""}        # "reading 40%" while learning plugins, then how it went
-
-
-def _default_save_folders():
-    """Where conversions go when no folder is given, by what they become."""
-    return {"fl": f"{FL_PROJECTS}/From Ableton" if os.path.isdir(os.path.expanduser(FL_PROJECTS)) else "~/Downloads", "live": "~/Downloads"}
 
 
 def _friendly(e):
@@ -581,10 +576,9 @@ def _project_worker():
             continue
         _set_status(job_id, "converting")
         try:
-            from src.daw.convert import convert, is_fl    # heavy import, deferred
-            save_to = job["save_to"] or os.path.expanduser(_default_save_folders()["live" if is_fl(Path(job["source"])) else "fl"])
+            from src.daw.convert import convert    # heavy import, deferred
             result = convert(
-                job["source"], save_to, title=job["title"], pick=job["pick"],
+                job["source"], job["save_to"], title=job["title"], pick=job["pick"],
                 extra=job["samples"], as_zip=job["as_zip"], log=_log,
                 progress=lambda f: _set_status(job_id, f"converting {int(f * 100)}%"),
                 should_stop=_stop.is_set)
@@ -772,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/project/info":
             from src.daw.wrapper import known_plugins
             self._json({"plugins": known_plugins(), "learning": _learning["status"],
-                        "save_to": _default_save_folders(), "fl_projects": FL_PROJECTS})
+                        "save_to": SAVE_FOLDER, "fl_projects": FL_PROJECTS})
         elif path == "/api/busy":           # used by the .app's quit handler
             self._send(str(_busy_count()), "text/plain")
         else:
@@ -947,8 +941,8 @@ class Handler(BaseHTTPRequestHandler):
             _bad("nothing was uploaded")
         filename = os.path.basename(q.get("filename", "")) or "Project"
         title = q.get("title", "").strip() or os.path.splitext(filename)[0]
-        save_to = os.path.expanduser(q.get("save_to", "").strip())
-        if save_to and not os.path.isabs(save_to):
+        save_to = os.path.expanduser(q.get("save_to", "").strip() or SAVE_FOLDER)
+        if not os.path.isabs(save_to):
             _bad("the save folder must be a full path, like ~/Documents/Beats")
         zips = [f for f in top if f.lower().endswith(".zip")]
         job_id = next(_job_ids)
