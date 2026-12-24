@@ -26,7 +26,8 @@ exe = EXE(PYZ(a.pure), a.scripts, [("X utf8_mode=1", None, "OPTION")], exclude_b
 folder = COLLECT(exe, a.binaries, a.datas, name="runout")
 if mac:
     why = "Runout reads and saves beats and projects here."
-    BUNDLE(folder, name="Runout.app", icon=f"{root}/packaging/icon.icns", bundle_identifier="io.github.pikruse.runout", version=VERSION,
+    BUNDLE(folder, name="Runout.app", icon=f"{root}/packaging/icon.icns", bundle_identifier="io.github.pikruse.runout",
+           version=VERSION.split("-")[0],          # macOS only takes numbers here
            info_plist={
                "CFBundleDisplayName": NAME,
                "LSMinimumSystemVersion": os.environ.get("MIN_MACOS", "13.5"),
