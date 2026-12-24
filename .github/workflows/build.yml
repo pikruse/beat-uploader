@@ -1,7 +1,7 @@
 # Builds the installers, installs each one on a clean machine, and uses the app it installed.
 #
-# Runs on pull requests. Pushing a tag like v1.0.0 also puts the installers in a draft release,
-# which stays hidden until you publish it on GitHub.
+# Runs on pull requests. Pushing a tag also puts the installers in a draft, which stays hidden until you
+# publish it on GitHub. The tag decides what kind: v1.1.0-beta.1 is a pre-release, v1.1.0 a release.
 name: Build
 
 on:
@@ -128,7 +128,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { pattern: "Runout-*", merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" Runout-* --draft --title "Runout ${GITHUB_REF_NAME#v}" --generate-notes
+      - run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind= ;; esac
+          gh release create "$GITHUB_REF_NAME" Runout-* --draft $kind --title "Runout ${GITHUB_REF_NAME#v}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

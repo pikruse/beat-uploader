@@ -129,6 +129,12 @@ h3 { font-size: 16px; font-weight: 600; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pair.wide { grid-template-columns: 1fr 92px; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.account:empty { display: none; }
+.account { display: grid; gap: 8px; }
+.account p { display: flex; align-items: baseline; gap: 8px; }
+.account .on::before { content: "✓"; font-weight: 700; }
+.account .on button { margin-left: auto; }
+.account .bad { color: var(--bad); font-size: 13px; font-weight: 500; }
 .go {
   position: sticky; bottom: 0; margin-top: auto; padding: 14px 0 20px; background: var(--bg);
   border-top: 1px solid var(--rule); display: grid; gap: 10px;

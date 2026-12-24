@@ -148,7 +148,11 @@ def render_video(analyzer, meta, verts, faces, scheme, audio_path, output, fps,
     # 1. Sequential physics pass — cheap, no drawing, keeps the temporal
     #    smoothing / particle motion identical to single-threaded rendering.
     seq = VisualizerRenderer(analyzer, meta, verts, faces, scheme, total_duration=dur)
-    frame_args = [(i / fps, seq.step_state(i / fps)) for i in range(n_frames)]
+    frame_args = []
+    for i in range(n_frames):
+        if should_stop and should_stop():
+            raise RenderCancelled("render cancelled")
+        frame_args.append((i / fps, seq.step_state(i / fps)))
     if thumbnail and n_frames:
         best = _thumbnail_frame([s for _, s in frame_args])
         still = seq.draw_thumbnail(*frame_args[best])       # saved once the video is done
