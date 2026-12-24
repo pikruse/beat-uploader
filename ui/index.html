@@ -14,6 +14,7 @@
     <button data-mode="reels">Reels</button>
     <button data-mode="projects">Ableton ↔ FL</button>
   </nav>
+  <div id="accounts" role="group" aria-label="Accounts"></div>
   <button id="openSettings" class="text">Settings</button>
 </header>
 
@@ -98,6 +99,11 @@
 
 <!-- ───────────── Reels settings ───────────── -->
 <aside id="reelsMode" hidden>
+  <section>
+    <h3>Buffer</h3>
+    <div class="account" data-account="buffer"></div>
+  </section>
+
   <section>
     <h3>Post to</h3>
     <div class="chan"><label class="f">Instagram<select id="chInstagram"></select></label><div class="slots" id="slInstagram"></div></div>
@@ -223,7 +229,12 @@
       <input type="file" id="ytFile" accept=".json,application/json" hidden>
     </section>
     <section>
+      <h3>BeatStars</h3>
+      <div class="account" data-account="beatstars"></div>
+    </section>
+    <section>
       <h3>Buffer</h3>
+      <div class="account" data-account="buffer"></div>
       <p class="hint">Reels post through your own Buffer account. <a href="https://publish.buffer.com/settings/api" target="_blank" rel="noopener">Get a key from Buffer</a>, then paste it here.</p>
       <label class="f">API key<input name="buffer_key" type="password" autocomplete="off"></label>
     </section>

@@ -642,10 +642,10 @@ def _open_result(job, what):
         _bad(f"look for it at {path}")
 
 
-# ── Signing in to YouTube and BeatStars ──────────────────────
+# ── Accounts: YouTube, BeatStars and Buffer ──────────────────
 
 _signing_in = {}                   # "youtube" / "beatstars" -> {stop: Event, thread, url} while you're at it
-_sign_in_problem = {}              # ... -> why the last try didn't work
+_sign_in_problem = {}              # "youtube" / "beatstars" / "buffer" -> why it isn't connected, if there's more to say
 
 
 def _accounts():
@@ -653,16 +653,30 @@ def _accounts():
     def state(what, ready, signed_in):
         now = "waiting" if what in _signing_in else "in" if os.path.exists(app.AUTH / signed_in) else "out"
         return {"state": now if ready else "setup", "problem": _sign_in_problem.get(what, "") if now == "out" else ""}
+    trouble = _sign_in_problem.get("buffer") or ""          # Buffer has a key instead of a sign-in
     return {"youtube": state("youtube", os.path.exists(app.AUTH / "client_secret.json"), "token.json"),
-            "beatstars": state("beatstars", True, "beatstars-cookies.json")}
+            "beatstars": state("beatstars", True, "beatstars-cookies.json"),
+            "buffer": {"state": "in" if app.settings()["buffer_key"] and not trouble else "out", "problem": trouble}}
+
+
+def _look_in():
+    """At the start: a sign-in may have ended since last time, and the page should say so before you need it.
+    BeatStars has to wait for the next upload, because asking takes a whole Chrome."""
+    if os.path.exists(app.AUTH / "token.json"):
+        _check_youtube()
+    if app.settings()["buffer_key"]:
+        _buffer_channels()
 
 
 def _check_youtube():
     """Ask Google whether the sign-in still works. It ends every 7 days while a Google project is in testing, and
     you want to know when you press Upload, not when the video is done."""
-    from youtube_uploader import signed_in
+    from youtube_uploader import TOKEN_CACHE, signed_in
+    had = os.path.exists(TOKEN_CACHE)
     try:
         signed_in()
+        if had and not os.path.exists(TOKEN_CACHE):
+            _sign_in_problem["youtube"] = "Google ended the last sign-in. Sign in again"
     except Exception as e:             # offline, for example: an upload tries again
         _log(f"  Couldn't check the YouTube sign-in: {e}")
     return _accounts()
@@ -711,10 +725,15 @@ def _stop_signing_in(what, seconds=5):
 
 
 def _sign_out(what):
+    global _channels_cache
     _stop_signing_in(what)
+    _sign_in_problem.pop(what, None)
     if what == "youtube":
         from youtube_uploader import sign_out
         sign_out()
+    elif what == "buffer":
+        app.save_settings({"buffer_key": ""})
+        _channels_cache = None
     else:
         from beatstars_uploader import BeatStarsError, disconnect
         try:
@@ -743,8 +762,18 @@ def _save_settings(body):
         assert isinstance(new, dict)
     except (ValueError, AssertionError):
         _bad("couldn't read those settings")
-    if not new.get("buffer_key"):                  # left empty: keep the one we have
-        new.pop("buffer_key", None)
+    key, problem = str(new.pop("buffer_key", None) or "").strip(), None
+    if key:                                        # left empty: keep the one we have
+        import buffer_uploader as bu
+        try:
+            bu.check_key(key)
+        except bu.KeyRefused as e:
+            _bad(str(e))
+        except Exception as e:                     # offline, for example. It may be a good key, so keep it
+            problem = f"Your key is saved, but it isn't checked yet: {e}"
+            _log(f"  {problem}")
+        new["buffer_key"] = key
+        _sign_in_problem["buffer"] = problem
     app.save_settings({k: v for k, v in new.items() if k in SHOWN_SETTINGS + ("buffer_key",)})
     _channels_cache = None
     return _settings()
@@ -803,13 +832,19 @@ _channels_cache = None
 
 def _buffer_channels(refresh=False):
     global _channels_cache
+    if not app.settings()["buffer_key"]:
+        return {"channels": [], "error": "not connected yet", "accounts": _accounts()}
     if _channels_cache is None or refresh:
         import buffer_uploader as bu
         try:
             chans = [c for c in bu.list_channels() if c["service"] in bu.SERVICES]
             _channels_cache = {"channels": chans}
+            _sign_in_problem.pop("buffer", None)
         except Exception as e:
-            return {"channels": [], "error": str(e)}
+            if isinstance(e, bu.KeyRefused):
+                _sign_in_problem["buffer"], _channels_cache = str(e), None
+            _log(f"  Channels: {e}")
+            return {"channels": [], "error": str(e), "accounts": _accounts()}
     return _channels_cache
 
 
@@ -967,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
         handle = {"/api/submit": self._handle_submit, "/api/submit_reel": self._handle_reel,
                   "/api/project/file": self._handle_project_file, "/api/submit_project": self._handle_project,
                   "/api/project/again": self._handle_project_again, "/api/open": self._handle_open,
-                  "/api/sign_in": lambda q, size: _sign_in(_account(q)), "/api/sign_out": lambda q, size: _sign_out(_account(q)),
+                  "/api/sign_in": lambda q, size: _sign_in(_account(q)), "/api/sign_out": lambda q, size: _sign_out(_account(q, "youtube", "beatstars", "buffer")),
                   "/api/sign_in/cancel": lambda q, size: _stop_signing_in(_account(q)) or _accounts(),
                   "/api/youtube/check": lambda q, size: _check_youtube(),
                   "/api/page": lambda q, size: _save_page(self._body(size), old="old" in q),
@@ -1270,9 +1305,9 @@ class Handler(BaseHTTPRequestHandler):
         return job_id
 
 
-def _account(q):
+def _account(q, *known):
     what = q.get("what")
-    return what if what in ("youtube", "beatstars") else _bad("no such account")
+    return what if what in (known or ("youtube", "beatstars")) else _bad("no such account")
 
 
 def _folders(text):
@@ -1373,6 +1408,7 @@ def main():
     for work, patience in ((_worker, WORKER_JOIN_TIMEOUT), (_reel_worker, 5), (_project_worker, 5)):
         _workers.append((threading.Thread(target=work, daemon=True), patience))
         _workers[-1][0].start()
+    threading.Thread(target=_look_in, daemon=True).start()
     print(f"{app.NAME} {app.VERSION} at {url}", flush=True)
 
     if _window:
