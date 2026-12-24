@@ -4,6 +4,7 @@ librosa
 decorator   # librosa needs it; went missing once and broke analysis
 imageio-ffmpeg
 click
+certifi         # the certificates to trust: the installed app brings its own Python, which finds none on a Mac
 google-api-python-client
 google-auth-oauthlib
 playwright      # BeatStars upload (uses your installed Google Chrome)

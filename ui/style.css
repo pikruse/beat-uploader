@@ -14,9 +14,9 @@
   --rule: color-mix(in srgb, var(--ink) 14%, var(--bg));
   --edge: color-mix(in srgb, var(--ink) 34%, var(--bg));
   --field: color-mix(in srgb, #fff 62%, var(--bg));
-  --bad: #b3261e; --warn: #7a5200;
+  --bad: #b3261e; --warn: #7a5200; --good: #17713a;
 }
-@media (prefers-color-scheme: dark) { :root { --bad: #ff9d8f; --warn: #f0c060; --field: color-mix(in srgb, var(--ink) 7%, var(--bg)); } }
+@media (prefers-color-scheme: dark) { :root { --bad: #ff9d8f; --warn: #f0c060; --good: #6fd696; --field: color-mix(in srgb, var(--ink) 7%, var(--bg)); } }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -44,6 +44,12 @@ h1 { font-size: 18px; font-weight: 700; }
 }
 #modes button:hover { color: var(--ink); }
 #modes button[aria-current] { color: var(--ink); border-color: var(--line); }
+
+/* Connected is quiet, with a check. What still needs you looks like a button */
+#accounts { display: flex; gap: 8px; }
+#accounts button { padding: 5px 11px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+#accounts .in { border-color: transparent; padding-inline: 4px; }
+#accounts .in::before { content: "✓ "; font-weight: 700; color: var(--good); }
 
 main {
   display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 40px;
@@ -132,8 +138,9 @@ h3 { font-size: 16px; font-weight: 600; }
 .account:empty { display: none; }
 .account { display: grid; gap: 8px; }
 .account p { display: flex; align-items: baseline; gap: 8px; }
-.account .on::before { content: "✓"; font-weight: 700; }
+.account .on::before { content: "✓"; font-weight: 700; color: var(--good); }
 .account .on button { margin-left: auto; }
+dialog [data-account=buffer]:not(:has(p)), dialog [data-account=buffer] .acts { display: none; }      /* the key's field is right below */
 .account .bad { color: var(--bad); font-size: 13px; font-weight: 500; }
 .go {
   position: sticky; bottom: 0; margin-top: auto; padding: 14px 0 20px; background: var(--bg);
@@ -230,6 +237,10 @@ dialog a { color: inherit; }
   main { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   body { padding: 0 16px 16px; }
   #frame.tall { height: 62vw; min-height: 320px; }
+}
+@media (max-width: 1000px) {                                    /* the accounts get a line of their own */
+  .top { flex-wrap: wrap; height: auto; padding: 14px 0; gap: 10px 32px; }
+  #accounts { order: 1; width: 100%; }
 }
 @media (max-width: 620px) {
   .top { gap: 18px; }

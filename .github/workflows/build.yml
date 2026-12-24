@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - name: Check that the readme downloads this version
+        run: test "$(grep -c "/releases/download/v$(python -c 'from src.app import VERSION; print(VERSION)')/" readme.md)" = 3
       - name: Get the libraries, in versions that run on older macOS too
         run: |
           pip wheel -q proxy_tools -w wheels              # the only one without a ready-made wheel

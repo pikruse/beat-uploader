@@ -15,7 +15,7 @@ from pathlib import Path
 
 from src import system
 
-NAME, VERSION = "Runout", "1.1.0-beta.1"        # with a "-beta.1" it's a pre-release, see docs/developers.md
+NAME, VERSION = "Runout", "1.1.0-beta.2"        # with a "-beta.1" it's a pre-release, see docs/developers.md
 ROOT = Path(__file__).resolve().parent.parent       # the code, with ui/ and fonts/
 
 DATA = system.APP_DATA / NAME

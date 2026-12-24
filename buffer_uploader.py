@@ -12,15 +12,19 @@ The video is uploaded to Buffer once (tus protocol) and the same asset is
 attached to one post per channel. Buffer publishes at the scheduled time, so
 nothing needs to stay running here afterwards.
 
-Stdlib only.
+Stdlib only, except for certifi: see _trusted().
 """
 
 import base64
+import functools
 import http.client
 import json
 import os
+import ssl
 import time
 from urllib.parse import urljoin, urlparse
+
+import certifi
 
 from src import app
 
@@ -47,6 +51,11 @@ class BufferError(RuntimeError):
 
 class Cancelled(BufferError):
     pass
+
+
+class KeyRefused(BufferError):
+    def __init__(self):
+        super().__init__("Buffer doesn't accept this API key. Copy it again, or create a new one")
 
 
 class LimitReached(BufferError):
@@ -87,15 +96,24 @@ def gql_value(v):
     raise TypeError(f"can't send {type(v).__name__} to GraphQL")
 
 
-def _request(method, url, body=None, headers=None, progress=None, base_offset=0, total=None, should_stop=None):
+@functools.cache
+def _trusted():
+    """Which certificates to trust: this computer's, and the list that comes with certifi. The installed app has its
+    own Python, which on a Mac doesn't find the computer's list."""
+    context = ssl.create_default_context()
+    context.load_verify_locations(certifi.where())
+    return context
+
+
+def _request(method, url, body=None, headers=None, progress=None, base_offset=0, total=None, should_stop=None, key=None):
     """One HTTPS request; *body* may be bytes or (file, length). Returns
     (status, headers, body bytes). Reports bytes sent through *progress*;
     *should_stop* ends it halfway through a file."""
     u = urlparse(url)
-    conn = http.client.HTTPSConnection(u.netloc, timeout=TIMEOUT)
+    conn = http.client.HTTPSConnection(u.netloc, timeout=TIMEOUT, context=_trusted())
     try:
         conn.putrequest(method, u.path + (f"?{u.query}" if u.query else ""))
-        hdrs = {"Authorization": f"Bearer {api_key()}", "User-Agent": USER_AGENT}
+        hdrs = {"Authorization": f"Bearer {key or api_key()}", "User-Agent": USER_AGENT}
         hdrs.update(headers or {})
         if isinstance(body, tuple):
             fh, length = body
@@ -121,23 +139,25 @@ def _request(method, url, body=None, headers=None, progress=None, base_offset=0,
             conn.send(body)
         resp = conn.getresponse()
         return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+    except OSError as e:
+        raise BufferError(f"couldn't reach Buffer. Check your internet connection ({e})") from e
     finally:
         conn.close()
 
 
-def gql(query, retries=3):
-    """Run a GraphQL document; returns its `data`. Retries on 429/5xx."""
+def gql(query, retries=3, key=None):
+    """Run a GraphQL document; returns its `data`. Retries on 429/5xx. *key*: instead of the saved one."""
     payload = json.dumps({"query": query}).encode()
     for attempt in range(retries + 1):
         status, headers, body = _request(
-            "POST", API_URL, payload, {"Content-Type": "application/json"})
+            "POST", API_URL, payload, {"Content-Type": "application/json"}, key=key)
         if status == 429 or status >= 500:
             if attempt < retries:
                 wait = int(headers.get("retry-after", "0") or 0) or 5 * 2 ** attempt
                 time.sleep(min(wait, 120))
                 continue
         if status == 401:
-            raise BufferError("Buffer rejected your API key. Check it in Settings")
+            raise KeyRefused()
         try:
             data = json.loads(body or b"{}")
         except ValueError:
@@ -152,6 +172,13 @@ def gql(query, retries=3):
 
 
 # ── Account / channels ───────────────────────────────────────
+
+def check_key(key):
+    """Raises KeyRefused if Buffer doesn't accept this key, before it replaces one that works."""
+    if not key.isascii() or len(key.split()) != 1:             # not something you can send as a key at all
+        raise KeyRefused()
+    gql("query { account { organizations { id } } }", retries=0, key=key)
+
 
 def organization_id():
     org = app.settings()["buffer_org"]

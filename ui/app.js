@@ -53,23 +53,37 @@ function say(text, bad = false) {
 }
 window.addEventListener('error', e => say('Page error: ' + e.message, true));
 
-// ── Accounts: YouTube and BeatStars. The server says how they're doing, every second ──
+// ── Accounts: YouTube, BeatStars and Buffer. The server says how they're doing, every second ──
 // state: setup (YouTube has no client file yet) · out · waiting (you're at it, in the browser) · in
-let accounts = { youtube: { state: 'setup' }, beatstars: { state: 'out' } };
+// They're in three places: a button each at the top of the window, next to what needs them, and in Settings
+let accounts = { youtube: { state: 'setup' }, beatstars: { state: 'out' }, buffer: {} };
 const ACCOUNTS = {
   youtube: { name: 'YouTube', connect: 'Sign in to YouTube', on: 'Signed in', leave: 'Sign out', waiting: 'Waiting for you in the browser', again: 'Open the page again' },
   beatstars: { name: 'BeatStars', connect: 'Connect BeatStars', on: 'Connected', leave: 'Disconnect', waiting: 'Waiting for you in the Chrome window. It closes by itself' },
+  buffer: { name: 'Buffer', connect: 'Connect Buffer', on: 'Connected', leave: 'Disconnect' },       // with a key, in Settings
 };
 function setAccounts(now) {
   if (JSON.stringify(now) === JSON.stringify(accounts)) return;
+  const buffer = accounts.buffer.state;
   accounts = now;
+  $('accounts').replaceChildren(...Object.entries(ACCOUNTS).map(([what, { name, connect, on }]) => {
+    const { state, problem } = accounts[what], text = { setup: 'Set up ' + name, out: connect, waiting: name + '…', in: name }[state];
+    const b = h('button', { textContent: text, className: state, title: state === 'in' ? `${on}. Click to change it` : problem || '' });
+    if (state === 'in') b.ariaLabel = `${name}: ${on}`;
+    b.onclick = () => state === 'out' && what !== 'buffer' ? account('sign_in', what) : openSettings(what);
+    return b;
+  }));
+  if (buffer && buffer !== accounts.buffer.state) {        // its channels come and go with it
+    loadSettings(); channelsLoaded = false;
+    if (mode === 'reels') loadChannels(false);
+  }
   document.querySelectorAll('.account').forEach(box => {
     const what = box.dataset.account, words = ACCOUNTS[what], { state, problem } = accounts[what];
     const button = (textContent, run, className = '') => { const b = h('button', { type: 'button', textContent, className }); b.onclick = run; return b; };
     const ask = path => () => account(path, what);
     box.replaceChildren(...{
       setup: [],
-      out: [problem ? h('p', { className: 'bad', textContent: problem }) : null, h('div', { className: 'acts' }, button(words.connect, ask('sign_in')))],
+      out: [problem ? h('p', { className: 'bad', textContent: problem }) : null, h('div', { className: 'acts' }, button(words.connect, what === 'buffer' ? () => openSettings(what) : ask('sign_in')))],
       waiting: [h('p', { textContent: words.waiting }), h('div', { className: 'acts' }, words.again ? button(words.again, ask('sign_in')) : '', button('Cancel', ask('sign_in/cancel')))],
       in: [h('p', { className: 'on' }, words.on, button(words.leave, ask('sign_out'), 'text'))],
     }[state].filter(Boolean));
@@ -661,7 +675,8 @@ async function loadChannels(refresh) {
     sel.value = s in saved ? saved[s] : first;          // '' saved = you turned it off
     if (saved[s] && sel.value !== saved[s]) sel.value = first;   // saved channel is gone
   }
-  if (r.error) say('Buffer: ' + r.error, true);
+  if (r.accounts) setAccounts(r.accounts);
+  if (r.error) say(accounts.buffer.state === 'in' ? r.error[0].toUpperCase() + r.error.slice(1) : '', true);      // '': it says so next to Connect Buffer
   else {
     channelsLoaded = true;
     loadCapacity();
@@ -879,6 +894,7 @@ $('rschedApply').onclick = () => {
 $('rstart').onclick = async () => {
   const pending = reels.filter(it => !it.jobId);
   if (!pending.length) return;
+  if (accounts.buffer.state === 'out') return openSettings('buffer');
   const chans = activeChannels();
   if (!Object.keys(chans).length) return say('Pick at least one channel to post to', true);
   if (blockedBy(pending, reelProblems)) return;
@@ -1109,22 +1125,39 @@ function showSettings(s) {
 async function loadSettings() {
   try { showSettings(await (await fetch('/api/settings')).json()); } catch (e) {}
 }
-function openSettings() {
+function openSettings(what) {                              // what: the account to go to
+  if ($('settings').open) return form.elements.buffer_key.focus();
   for (const k of ['producer', 'instagram', 'tiktok', 'email', 'hashtags']) form.elements[k].value = me[k] || '';
   form.elements.buffer_key.value = ''; $('settingsNotice').textContent = '';
   $('settings').showModal();
+  if (!what) return;
+  form.querySelector(`[data-account=${what}]`).closest('section').scrollIntoView();
+  if (what === 'buffer' && accounts.buffer.state !== 'in') form.elements.buffer_key.focus();
 }
-$('openSettings').onclick = $('ytSetup').onclick = openSettings;
+$('openSettings').onclick = () => openSettings();
+$('ytSetup').onclick = () => openSettings('youtube');
 $('settingsCancel').onclick = () => $('settings').close();
-const settingsFailed = e => { $('settingsNotice').textContent = "That didn't work: " + e.message; };
+const settingsFailed = why => {
+  $('settingsNotice').textContent = why.message || why;
+  $('settingsNotice').scrollIntoView({ block: 'center' });          // it's at the end, which can be out of sight
+};
 form.onsubmit = async e => {
   e.preventDefault();
-  const newKey = !!form.elements.buffer_key.value.trim();
+  const newKey = !!form.elements.buffer_key.value.trim(), save = form.querySelector('.primary');
+  if (newKey) { save.disabled = true; $('settingsNotice').textContent = ''; save.textContent = 'Checking the key'; }
   try {
     showSettings(await post('/api/settings', {}, JSON.stringify(Object.fromEntries(new FormData(form)))));
+    form.elements.buffer_key.value = '';
+    if (newKey) {
+      channelsLoaded = false;
+      await poll();
+      if (accounts.buffer.state !== 'in') return settingsFailed(accounts.buffer.problem);
+      say('Buffer is connected');
+      if (mode === 'reels') loadChannels(true);
+    }
     $('settings').close();
-    if (newKey) { channelsLoaded = false; if (mode === 'reels') loadChannels(true); }
   } catch (err) { settingsFailed(err); }
+  finally { save.disabled = false; save.textContent = 'Save'; }
 };
 $('ytPick').onclick = () => $('ytFile').click();
 $('ytFile').onchange = async () => {

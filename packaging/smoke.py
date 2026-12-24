@@ -41,13 +41,16 @@ class App:
         with urlopen(self.url + path, timeout=30) as r:
             return r.read().decode("utf-8")
 
-    def post(self, path, params=None, body=b""):
+    def post(self, path, params=None, body=b"", refused=False):
+        """refused: it should say no, and why is what you get back."""
         req = Request(f"{self.url}{path}?{urlencode(params or {})}", data=body, method="POST")
         try:
             with urlopen(req, timeout=120) as r:
-                return json.loads(r.read())
+                answer = json.loads(r.read())
         except HTTPError as e:
-            sys.exit(f"{path}: {e.read().decode('utf-8')}")
+            why = e.read().decode("utf-8")
+            return json.loads(why)["error"] if refused else sys.exit(f"{path}: {why}")
+        return sys.exit(f"{path} should have been refused: {answer}") if refused else answer
 
     def wait_until_up(self, seconds=180):
         t0 = time.time()
@@ -138,11 +141,20 @@ def main():
     assert "<title>Runout</title>" in page and "__HERE__" not in page and "ember" in page
     assert "showSettings" in app.get("/ui/app.js")
 
-    saved = app.post("/api/settings", body=json.dumps({"producer": "Tester é", "buffer_key": "not a real key"}).encode())
-    assert saved["producer"] == "Tester é" and saved["buffer"] is True and "not a real" not in json.dumps(saved)
+    # Only Buffer can say that a key is wrong, so this also shows that the app reaches it and trusts its certificate
+    why = app.post("/api/settings", body=b'{"buffer_key": "not-a-real-key"}', refused=True)
+    assert "doesn't accept this API key" in why, why
+    print("Buffer: reachable")
+
+    from src.app import save_settings
+    save_settings({"buffer_key": "not-a-real-key"})
+    saved = app.post("/api/settings", body=json.dumps({"producer": "Tester é", "buffer_key": ""}).encode())
+    assert saved["producer"] == "Tester é" and "not-a-real" not in json.dumps(saved)
+    assert saved["buffer"] is True, "an empty key field must keep the saved key"
     assert json.loads(app.get("/api/settings")) == saved
     app.post("/api/settings", body=b'{"producer": "", "hashtags": "#one"}')
-    assert json.loads(app.get("/api/settings"))["buffer"] is True, "an empty key field must keep the saved key"
+    app.post("/api/sign_out", {"what": "buffer"})
+    assert json.loads(app.get("/api/settings"))["buffer"] is False
     print("settings: fine")
 
     with tempfile.TemporaryDirectory() as tmp:
