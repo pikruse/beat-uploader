@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Runout</title><link rel="icon" href="/ui/icon.svg"><link rel="stylesheet" href="/ui/style.css">
+<div class="closed"><h2>Runout has its own window now</h2><p>Your choices from the browser are in it. You can close this tab.</p></div>
+<script>
+  // Runs once, in the browser Runout used to open in. "beat-uploader" was the app's first name.
+  const found = {};
+  for (const k of ['opts', 'channels', 'mode', 'reel-opts', 'project-opts']) {
+    const v = localStorage.getItem('runout-' + k) || localStorage.getItem('beat-uploader-' + k);
+    if (v) try { found[k] = JSON.parse(v); } catch (e) { found[k] = v; }
+  }
+  fetch('/api/page?old=1', { method: 'POST', body: JSON.stringify(found) });
+</script>

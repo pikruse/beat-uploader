@@ -9,6 +9,7 @@ without re-rendering.
 import os
 import re
 
+from src import app
 from src.config import FPS, COLOR_SCHEMES, pick_random_scheme
 from src.audio import AudioAnalyzer
 from src.visualizer import create_icosphere
@@ -18,7 +19,7 @@ from youtube_uploader import upload_video
 
 
 def _unique_path(path):
-    """output/X.mp4 → output/X_2.mp4 if X.mp4 already exists."""
+    """X.mp4 → X_2.mp4 if X.mp4 already exists."""
     if not os.path.exists(path):
         return path
     stem, ext = os.path.splitext(path)
@@ -50,7 +51,7 @@ def _prompts(analyzer, has_link):
 def render_beat(
     audio,
     title,
-    producer="pk",
+    producer="",
     bpm=None,
     key=None,
     scheme=None,
@@ -75,10 +76,10 @@ def render_beat(
     producer = clean_producer(producer)
 
     if output is None:
-        os.makedirs("output", exist_ok=True)
+        os.makedirs(app.RENDERS, exist_ok=True)
         # Never overwrite another beat's render that shares the title
         name = re.sub(r'[/\\:*?"<>|]', "", title).strip(" .").replace(" ", "_") or "beat"
-        output = _unique_path(f"output/{name}.mp4")
+        output = _unique_path(str(app.RENDERS / f"{name}.mp4"))
     else:
         out_dir = os.path.dirname(output)
         if out_dir:
@@ -94,7 +95,7 @@ def render_beat(
     analyzer = AudioAnalyzer(audio, FPS, duration)
     bpm_text = bpm if bpm else f"{int(round(analyzer.bpm))} BPM"
     key_text = key if key else analyzer.key_label
-    log(f"  {title} — prod {producer} | {bpm_text} | {key_text} | {analyzer.duration:.1f}s")
+    log(f"  {title}{f' — prod {producer}' if producer else ''} | {bpm_text} | {key_text} | {analyzer.duration:.1f}s")
 
     # ── Render ──
     if scheme and scheme in COLOR_SCHEMES:
@@ -153,7 +154,7 @@ def upload_beat(
         file_path=render["output"],
         title=yt_title,
         description=yt_description,
-        tags=tag_list + ["type beat", "instrumental", "free beat", producer],
+        tags=tag_list + ["type beat", "instrumental", "free beat"] + ([producer] if producer else []),
         privacy=privacy,
         publish_at=publish_at,
         log=log,
@@ -176,7 +177,7 @@ def upload_beat(
 def run_pipeline(
     audio,
     title,
-    producer="pk",
+    producer="",
     bpm=None,
     key=None,
     tags=None,

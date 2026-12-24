@@ -2,9 +2,9 @@
 """Schedule one video as a Reel / TikTok / YouTube Short through Buffer.
 
 Uses Buffer's GraphQL API (https://developers.buffer.com) with a personal
-API key: create one at https://publish.buffer.com/settings/api and put it in
-.env as BUFFER_API_KEY=... (optional: BUFFER_ORG_ID if you have several
-Buffer organizations; the first one is used otherwise).
+API key: create one at https://publish.buffer.com/settings/api and add it in the
+app's Settings. With several Buffer organizations the first one is used, unless
+buffer_org in settings.json (see src/app.py) names another.
 
     python buffer_uploader.py --channels      # check the key, list channels
 
@@ -12,7 +12,7 @@ The video is uploaded to Buffer once (tus protocol) and the same asset is
 attached to one post per channel. Buffer publishes at the scheduled time, so
 nothing needs to stay running here afterwards.
 
-Stdlib only (plus python-dotenv, already a dependency).
+Stdlib only.
 """
 
 import base64
@@ -22,9 +22,7 @@ import os
 import time
 from urllib.parse import urljoin, urlparse
 
-from dotenv import load_dotenv
-
-load_dotenv()
+from src import app
 
 API_URL = "https://api.buffer.com"
 UPLOAD_URL = "https://uploads.buffer.com/uploads"
@@ -34,7 +32,7 @@ MAX_VIDEO = 1024 * 1024 * 1024         # Buffer's video limit (1 GB)
 SEND_PIECE = 1 << 20                   # bytes per socket write (progress granularity)
 TIMEOUT = 120
 READY_TIMEOUT = 20 * 60                # s to wait for Buffer to process a video
-USER_AGENT = "beat-uploader/1.0"
+USER_AGENT = f"{app.NAME}/{app.VERSION}"
 
 # Networks this app posts reels to → Buffer channel `service` value
 SERVICES = ("instagram", "tiktok", "youtube")
@@ -56,10 +54,9 @@ class Enum(str):
 
 
 def api_key():
-    key = os.getenv("BUFFER_API_KEY", "").strip()
+    key = app.settings()["buffer_key"]
     if not key:
-        raise BufferError("no BUFFER_API_KEY in .env — create one at "
-                          "https://publish.buffer.com/settings/api")
+        raise BufferError("not connected yet. Add your key in Settings")
     return key
 
 
@@ -133,7 +130,7 @@ def gql(query, retries=3):
                 time.sleep(min(wait, 120))
                 continue
         if status == 401:
-            raise BufferError("Buffer rejected the API key (401) — check BUFFER_API_KEY in .env")
+            raise BufferError("Buffer rejected your API key. Check it in Settings")
         try:
             data = json.loads(body or b"{}")
         except ValueError:
@@ -150,7 +147,7 @@ def gql(query, retries=3):
 # ── Account / channels ───────────────────────────────────────
 
 def organization_id():
-    org = os.getenv("BUFFER_ORG_ID", "").strip()
+    org = app.settings()["buffer_org"]
     if org:
         return org
     orgs = gql("query { account { organizations { id name } } }")["account"]["organizations"]

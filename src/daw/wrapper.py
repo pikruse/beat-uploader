@@ -17,10 +17,13 @@ import struct
 import zipfile
 from pathlib import Path
 
+from src.app import DATA
+from src.system import VST3_DIRS
+
 from . import flp
 
 BUNDLED = Path(__file__).with_name("wrappers.json")
-LEARNED = Path("~/Library/Application Support/Beat Uploader/plugins.json").expanduser()
+LEARNED = DATA / "plugins.json"
 HOST_INFO = struct.pack("<I", 1).ljust(64, b"\0")
 
 
@@ -80,11 +83,8 @@ def known_plugins():
     return sorted({t["name"] for t in {**_read(BUNDLED), **_read(LEARNED)}.values()}, key=str.lower)
 
 
-VST3_DIRS = [Path("/Library/Audio/Plug-Ins/VST3"), Path("~/Library/Audio/Plug-Ins/VST3").expanduser()]
-
-
 def installed():
-    """{lower-case plugin name: path} for this Mac's VST3s, or None where that can't be told."""
+    """{lower-case plugin name: path} for this computer's VST3s, or None where that can't be told."""
     dirs = [d for d in VST3_DIRS if d.is_dir()]
     if not dirs:
         return None
@@ -102,17 +102,18 @@ def locate(class_id, name, templates, found):
 
 
 def build(class_id, name, component, controller, synth, templates, path=None):
-    """The wrapper record for one plugin. *path* is only used when no template knows the plugin;
+    """The wrapper record for one plugin. *path* is where it's installed here, if known.
     FL finds it by class id and name anyway."""
     t = templates.get(class_id)
     if t:
-        version, fields, extra = t["version"], t["fields"], dict(t["extra"])
+        version, extra = t["version"], dict(t["extra"])
+        fields = [(i, path.encode("latin1", "replace") if i == 55 and path else x) for i, x in t["fields"]]
     else:
         bus = struct.pack("<III", 0x80000001, 1, 0)
         fields = [(1, struct.pack("<iiIII", -1, -1, 12, 0, 0)), (2, bytes.fromhex("00a0000000190000008c7d20a4000000000100000000000000")),
                   (30, struct.pack("<IIII", 0 if synth else 1, 1, 0, 0))] + ([] if synth else [(31, bus)]) + [
                   (32, bus), (50, struct.pack("<IIII", 8 if synth else 7, 0, 0, 0)), (52, id_to_guid(class_id)), (54, name.encode("latin1", "replace")),
-                  (55, (path or f"{VST3_DIRS[0]}/{name}.vst3").encode("latin1", "replace")), (56, b"")]
+                  (55, (path or str(VST3_DIRS[0] / f"{name}.vst3")).encode("latin1", "replace")), (56, b"")]
         version, extra = 13, {1: HOST_INFO}
     state = [(1, extra[1]), (3, component)] + ([(2, controller)] if controller else []) + ([(4, extra[4])] if 4 in extra else [])
     return struct.pack("<I", version) + join(fields + [(53, struct.pack("<I", 1) + join(state))])

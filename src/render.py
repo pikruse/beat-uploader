@@ -6,6 +6,8 @@ Replaces the old moviepy path, which drew every frame on a single core.
 """
 
 import contextlib
+import errno
+import functools
 import os
 import shutil
 import subprocess
@@ -16,6 +18,7 @@ from multiprocessing import shared_memory
 import numpy as np
 
 from src.config import WIDTH, HEIGHT
+from src.system import QUIET
 
 
 class _SlimAudio:
@@ -100,17 +103,19 @@ def _pick_encoder(requested=None):
     """BEAT_ENCODER=x264|videotoolbox overrides; default: hardware on Macs."""
     name = requested or os.environ.get("BEAT_ENCODER", "auto")
     if name == "auto":
-        name = "videotoolbox" if sys.platform == "darwin" and _has_encoder("h264_videotoolbox") else "x264"
+        name = "videotoolbox" if sys.platform == "darwin" and _encoder_works("videotoolbox") else "x264"
     args = [VT_BITRATE if a == "VT_BITRATE" else a for a in ENCODERS[name]]
     return name, args
 
 
-def _has_encoder(enc):
+@functools.lru_cache
+def _encoder_works(name):
+    """ffmpeg lists the hardware encoder even on Macs where it can't be used, so try it on a few black frames."""
     try:
-        out = subprocess.run([_ffmpeg_exe(), "-hide_banner", "-encoders"],
-                             capture_output=True, text=True, timeout=10).stdout
-        return f" {enc} " in out
-    except Exception:
+        return subprocess.run([_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", f"color=size={WIDTH}x{HEIGHT}:rate=30", "-frames:v", "5",
+                               *_pick_encoder(name)[1], "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **QUIET).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -138,7 +143,7 @@ def render_video(analyzer, meta, verts, faces, scheme, audio_path, output, fps,
 
     dur = analyzer.duration
     n_frames = int(dur * fps)
-    workers = workers or max(1, (os.cpu_count() or 4) - 1)
+    workers = min(workers or max(1, (os.cpu_count() or 4) - 1), 60)      # Windows can't wait on more than 60
 
     # 1. Sequential physics pass — cheap, no drawing, keeps the temporal
     #    smoothing / particle motion identical to single-threaded rendering.
@@ -163,7 +168,7 @@ def render_video(analyzer, meta, verts, faces, scheme, audio_path, output, fps,
         "-t", f"{dur:.3f}",
         output,
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, **QUIET)
 
     # 3. Draw frames in parallel into a shared ring buffer and stream them
     #    to ffmpeg in order. A slot is only handed out again after its
@@ -211,7 +216,9 @@ def render_video(analyzer, meta, verts, faces, scheme, audio_path, output, fps,
         if thumbnail and n_frames:
             still.save(thumbnail, quality=92)
         ok = True
-    except BrokenPipeError:
+    except OSError as e:
+        if e.errno not in (errno.EPIPE, errno.EINVAL):      # a closed pipe is EINVAL on Windows
+            raise
         proc.wait()
         raise RuntimeError(f"ffmpeg exited early (code {proc.returncode})")
     finally:

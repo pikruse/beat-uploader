@@ -9,7 +9,7 @@ import click
 @click.option("--audio", required=True, help="Path to audio file (mp3/wav)")
 @click.option("--title", required=True, help='Beat name (e.g. "TimeTraveller")')
 # ── Metadata ──
-@click.option("--producer", default="pk", help="Producer credit")
+@click.option("--producer", default=None, help="Producer credit (default: your name in Settings)")
 @click.option("--bpm", default=None, help="BPM override (auto-detected if omitted)")
 @click.option("--key", default=None, help='Key override, e.g. "Cm" (auto-detected if omitted)')
 @click.option("--tags", default=None, help='Comma-separated genre/mood tags (e.g. "trap,dark,ambient")')
@@ -20,7 +20,7 @@ import click
 @click.option("--duration", default=None, type=float, help="Limit audio duration (seconds)")
 @click.option("--prompts/--no-prompts", default=True,
               help="Short on-screen calls to action (link, comment, subscribe)")
-@click.option("--output", default=None, help="Video output path (default: output/<title>.mp4)")
+@click.option("--output", default=None, help="Video output path (default: <title>.mp4 in your Movies/Videos folder, under Runout)")
 @click.option("--workers", default=None, type=int, help="Parallel render workers (default: CPU count - 1)")
 # ── YouTube ──
 @click.option("--privacy", default="public",
@@ -36,7 +36,12 @@ def main(audio, title, producer, bpm, key, tags, beatstars_url,
     # Imported here (not at module top) so multiprocessing workers spawned
     # during rendering don't re-import librosa / googleapiclient.
     from datetime import datetime, timezone
+    from src import app
     from src.pipeline import run_pipeline
+
+    app.move_in()
+    if producer is None:
+        producer = app.settings()["producer"]
 
     if publish_at:
         try:

@@ -5,9 +5,10 @@ First-run setup:
   1. Go to https://console.cloud.google.com
   2. Create a project → Enable "YouTube Data API v3"
   3. Create OAuth 2.0 credentials (Desktop app)
-  4. Download the JSON → save as  auth/client_secret.json
-  5. Run once — a browser window opens for consent.
-     The refresh token is cached to  auth/token.json  for future runs.
+  4. Download the JSON and choose it in the app's Settings (kept as auth/client_secret.json
+     in the app's data folder, see src/app.py)
+  5. The first upload opens a browser window for consent. The refresh token is cached to
+     auth/token.json next to it.
 """
 
 import os
@@ -23,8 +24,10 @@ from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
-CLIENT_SECRET = "auth/client_secret.json"
-TOKEN_CACHE = "auth/token.json"
+from src import app
+
+CLIENT_SECRET = str(app.AUTH / "client_secret.json")
+TOKEN_CACHE = str(app.AUTH / "token.json")
 SCOPE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
 SCOPE_READ = "https://www.googleapis.com/auth/youtube.readonly"
 SCOPES = [SCOPE_UPLOAD]
@@ -66,17 +69,12 @@ def _get_authenticated_service(log=print, need=(SCOPE_UPLOAD,)):
                 creds = None
         if not creds or not creds.valid:
             if not os.path.exists(CLIENT_SECRET):
-                raise FileNotFoundError(
-                    f"Missing {CLIENT_SECRET}. Download OAuth client JSON from "
-                    "Google Cloud Console and place it in auth/."
-                )
+                raise FileNotFoundError("YouTube isn't set up yet. Add your Google client file in Settings")
             scopes = sorted(have | set(need) | {SCOPE_UPLOAD})
             flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET, scopes)
             creds = flow.run_local_server(port=0)
 
-        os.makedirs(os.path.dirname(TOKEN_CACHE), exist_ok=True)
-        with open(TOKEN_CACHE, "w") as f:
-            f.write(creds.to_json())
+        app.write_private(TOKEN_CACHE, creds.to_json())
 
     return build("youtube", "v3", credentials=creds)
 

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from src.system import FL_FACTORY
+
 from . import als_write, audio, flp_read, states, vstpreset
 from .common import Cancelled, clean, db, free_path, save_zip, unpack
 from .flp import SAMPLER_LOSS_DB, fader_gain
@@ -32,7 +34,6 @@ RING_OUT = 60000.0                        # Simpler's longest release, for sampl
 SYNTH_BOOST = 10 ** (3 / 20)              # FL adds 6 dB back to plugin channels, less 3 dB of pan law
 SAMPLER_LOSS = 10 ** (-SAMPLER_LOSS_DB / 20)
 CLIP_UNITY = fader_gain(10000)            # audio clips play at their own level at FL's default volume
-FACTORY = "/Applications/FL Studio*.app/Contents/Resources/FL"
 EQ_HZ = ((0, 5777, 33145, 55825, 65536), (10, 90, 1500, 8000, 16000))       # the mixer's own three-band EQ
 DIRECT = -1                               # an empty return, for tracks that go to a bus and to the master
 VOLUME, PAN, SLOT_ON, SLOT_MIX = 0x1FC0, 0x1FC1, 0x1F00, 0x1F01
@@ -57,11 +58,11 @@ class Samples:
     def find(self, path):
         path = path.replace("\\", "/")
         if "%FLStudioFactoryData%" in path:
-            for root in sorted(glob.glob(FACTORY), reverse=True):
+            for root in sorted(glob.glob(FL_FACTORY), reverse=True):
                 hit = Path(path.replace("%FLStudioFactoryData%", root))
                 if hit.is_file():
                     return hit
-        if path.startswith("/") and Path(path).is_file():
+        if Path(path).is_absolute() and Path(path).is_file():
             return Path(path)
         name = path.split("/")[-1]
         while name not in self.index and self.todo:
@@ -743,7 +744,7 @@ def convert(source, save_to, title=None, extra=(), as_zip=False, log=print, prog
         (out / "Ableton Project Info" / "Converted from FL Studio.txt").write_text(f"{flp.name}, FL Studio {song['version']}\n", encoding="utf-8")
         save_to.mkdir(parents=True, exist_ok=True)
         dest = free_path(save_to, name, " - Live.zip" if as_zip else " Project")
-        home = f"/Users/Shared/{name} Project" if as_zip else str(dest.resolve())
+        home = f"/Users/Shared/{name} Project" if as_zip else dest.resolve().as_posix()
         samples, ids = Samples(root, extra, out, home), states.known_ids()
         keys = [k for k, a in song["arrangements"].items() if a["items"]]
         if not keys:

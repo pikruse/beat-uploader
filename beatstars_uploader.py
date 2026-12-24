@@ -3,7 +3,7 @@
 
 BeatStars has no public upload API, so this automates the same clicks you'd
 make in studio.beatstars.com, using a dedicated Chrome profile that stays
-logged in (auth/beatstars-profile — git-ignored with the rest of auth/).
+logged in (auth/beatstars-profile in the app's data folder, see src/app.py).
 
 First run / when the login expires:
     python beatstars_uploader.py --login        # log in once in the window
@@ -20,25 +20,26 @@ then a minimized off-screen window), so nothing pops up or steals focus.
 BeatStars refuses headless Chrome, and we don't disguise it as anything else.
 
 This depends on BeatStars' page layout, so a redesign on their side can break
-it — failures save a screenshot to ~/Library/Logs/ for debugging.
+it — failures save a screenshot next to the app's log for debugging.
 """
 
 import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 
-PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auth", "beatstars-profile")
+from src import app
+from src.system import MAC, QUIET, WINDOWS
+
+PROFILE = str(app.AUTH / "beatstars-profile")
 # Studio's login lives in a *session* cookie that Chrome drops on close, so we
 # save the cookies ourselves after login / each upload and restore them.
 STATE = os.path.join(os.path.dirname(PROFILE), "beatstars-cookies.json")
 STUDIO = "https://studio.beatstars.com"
 TRACKS = f"{STUDIO}/content/tracks/uploaded"
-LOG_DIR = os.path.expanduser("~/Library/Logs")
 
 # One Chrome per profile at a time (the GUI's login button vs. the worker)
 _profile_lock = threading.Lock()
@@ -66,7 +67,7 @@ def _ffmpeg():
 def _probe_audio(path):
     """(codec, sample_rate, kbps) of the first audio stream, best effort."""
     out = subprocess.run([_ffmpeg(), "-hide_banner", "-i", path],
-                         capture_output=True, text=True).stderr
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", **QUIET).stderr
     m = re.search(r"Audio: (\w+).*?(\d+) Hz.*?(\d+) kb/s", out)
     if not m:
         return None, None, None
@@ -85,7 +86,7 @@ def prepare_mp3(path, title, log=print):
     safe = re.sub(r"[^\w\- ]+", "", title).strip() or "beat"
     out = os.path.join(tmpdir, f"{safe}.mp3")
     subprocess.run([_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", path,
-                    "-vn", "-ar", "44100", "-ac", "2", "-b:a", "320k", out], check=True)
+                    "-vn", "-ar", "44100", "-ac", "2", "-b:a", "320k", out], check=True, **QUIET)
     return out, tmpdir
 
 
@@ -143,21 +144,19 @@ def _launch(p, hidden):
     """A real (headed) Chrome on the BeatStars profile — Studio refuses
     headless ones.
 
-    hidden=True: Chrome is started with `open -g` (macOS launches it without
-    bringing it to the front, so it never steals focus or keystrokes), its
-    window parked off-screen and minimized; Playwright attaches over a
-    localhost-only DevTools port. hidden=False shows a normal window."""
+    hidden=True: Chrome starts without a window and without coming to the front,
+    so it never steals focus or keystrokes. Its window is then parked off-screen
+    and minimized; Playwright attaches over a localhost-only DevTools port.
+    hidden=False shows a normal window."""
     os.makedirs(PROFILE, exist_ok=True)
-    if hidden and sys.platform == "darwin":
+    if hidden and (MAC or WINDOWS):
         port = _free_port()
         # --no-startup-window: Chrome activates itself when its first window
         # appears, even under `open -g`. Starting window-less and creating the
         # window over DevTools as a *background* window avoids that entirely.
-        subprocess.run(["open", "-g", "-n", "-a", CHROME_APP, "--args",
-                        f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
-                        "--remote-debugging-address=127.0.0.1", "--no-startup-window",
-                        "--window-position=-3000,-3000", "--window-size=1400,950",
-                        *_BG_FLAGS], check=True)
+        _start_chrome([f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
+                       "--remote-debugging-address=127.0.0.1", "--no-startup-window",
+                       "--window-position=-3000,-3000", "--window-size=1400,950", *_BG_FLAGS])
         browser = None
         for _ in range(60):                      # wait for DevTools to come up
             try:
@@ -197,8 +196,33 @@ def _launch(p, hidden):
     return ctx
 
 
+_chrome = None                 # Windows: the Chrome we started (a Mac finds it by its profile)
+
+
+def _start_chrome(args):
+    global _chrome
+    if MAC:
+        started = subprocess.run(["open", "-g", "-n", "-a", CHROME_APP, "--args", *args], capture_output=True).returncode == 0
+    else:
+        homes = [os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+        exe = next((p for p in (os.path.join(h, "Google", "Chrome", "Application", "chrome.exe") for h in homes) if os.path.isfile(p)), None)
+        _chrome = subprocess.Popen([exe, *args]) if exe else None
+        started = bool(exe)
+    if not started:
+        raise BeatStarsError("BeatStars uploads need Google Chrome. Install it, then retry")
+
+
+def _chrome_running():
+    if MAC:
+        return subprocess.run(["pgrep", "-f", f"user-data-dir={PROFILE}"], capture_output=True).returncode == 0
+    return _chrome is not None and _chrome.poll() is None
+
+
 def _kill_profile_chrome():
-    subprocess.run(["pkill", "-f", f"user-data-dir={PROFILE}"], capture_output=True)
+    if MAC:
+        subprocess.run(["pkill", "-f", f"user-data-dir={PROFILE}"], capture_output=True)
+    elif _chrome_running():
+        _chrome.kill()
 
 
 def _close(ctx):
@@ -216,8 +240,7 @@ def _close(ctx):
     except Exception:
         pass
     for _ in range(40):                          # make sure it's really gone
-        if subprocess.run(["pgrep", "-f", f"user-data-dir={PROFILE}"],
-                          capture_output=True).returncode != 0:
+        if not _chrome_running():
             return
         time.sleep(0.25)
     _kill_profile_chrome()
@@ -253,7 +276,7 @@ def _close_popups(page):
 
 def _screenshot(page, tag):
     try:
-        path = os.path.join(LOG_DIR, f"BeatUploader-beatstars-{tag}-{time.strftime('%Y%m%d-%H%M%S')}.png")
+        path = os.path.join(app.LOG.parent, f"{app.NAME}-beatstars-{tag}-{time.strftime('%Y%m%d-%H%M%S')}.png")
         page.screenshot(path=path)
         return path
     except Exception:
@@ -450,7 +473,7 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
                 page.wait_for_timeout(4000)
                 if not _logged_in(page):
                     raise BeatStarsLoginRequired(
-                        "BeatStars login needed — click 'Connect BeatStars' in Beat Uploader "
+                        "BeatStars login needed — click 'Connect BeatStars' in the Beats tab "
                         "(or run: python beatstars_uploader.py --login)")
                 _close_popups(page)
                 check_stop()

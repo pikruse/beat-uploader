@@ -1,4 +1,4 @@
-// Beat Uploader page. Sections: helpers · theme and frame · beats · reels · projects · server polling
+// Runout's page. Sections: helpers · theme and frame · beats · reels · projects · settings · server polling
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -6,10 +6,12 @@ const h = (tag, props = {}, ...kids) => {
   return n;
 };
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) { return {}; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+const store = {                                        // kept by the app, in page.json
+  get: k => HERE.saved[k] || {},
+  set(k, v) { HERE.saved[k] = v; fetch('/api/page', { method: 'POST', body: JSON.stringify({ [k]: v }) }).catch(() => {}); },
 };
+const SHOW = HERE.mac ? 'Show in Finder' : HERE.windows ? 'Show in File Explorer' : 'Show in folder';
+let me = { producer: '', youtube: true, buffer: true };       // from Settings
 
 const items = [], reels = [], projects = [];
 let mode = 'beats';
@@ -26,9 +28,9 @@ const AUDIO_RE = /\.(mp3|wav|flac|aiff?|m4a|ogg)$/i;
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi)$/i;
 const URL_RE = /^https?:\/\/\S+$/i;
 const isActive = s => !(s === 'done' || s === 'cancelled' || /^error/.test(s));
-const canRetry = it => !!it.jobId && !it.orphan && (/^error/.test(it.status) || it.status === 'cancelled');
+const canRetry = it => !!it.jobId && (/^error/.test(it.status) || it.status === 'cancelled');
 const isWaiting = it => /^(waiting|queued|ready to schedule)/.test(it.status);
-const isWorking = it => it.jobId && !it.orphan && isActive(it.status) && !isWaiting(it);
+const isWorking = it => it.jobId && isActive(it.status) && !isWaiting(it);
 
 // ── Messages: the latest one sits next to the main button, all of them in Activity ──
 let serverLog = [];
@@ -73,7 +75,7 @@ function remember(key, ids, onChange) {
 // ═══════════════ Theme and frame ═══════════════
 const DEFAULT_SCHEME = 'ember';
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
-let scheme = store.get('beat-uploader-opts').scheme || '';       // '' = random
+let scheme = store.get('opts').scheme || '';       // '' = random
 if (!PALETTES[scheme]) scheme = '';
 let dragging = false;
 const rgb = c => `rgb(${c.join(' ')})`;
@@ -84,7 +86,7 @@ function buildSchemes() {
     const inp = h('input', { type: 'radio', name: 'scheme', value: key, checked: key === scheme, ariaLabel: name });
     inp.onchange = () => {
       scheme = key;
-      store.set('beat-uploader-opts', Object.assign(store.get('beat-uploader-opts'), { scheme }));
+      store.set('opts', Object.assign(store.get('opts'), { scheme }));
       updateFrame();
     };
     const lab = h('label', { title: name, className: key ? '' : 'any' }, inp, h('i'));
@@ -106,7 +108,7 @@ function onColor(c) {                                  // black or white text on
 function updateFrame() {
   const { list, noun, empty, hint } = MODES[mode];
   const now = list.find(isWorking), sent = list.filter(it => it.jobId);
-  const pending = list.filter(it => !it.jobId), queued = sent.filter(it => !it.orphan && isWaiting(it));
+  const pending = list.filter(it => !it.jobId), queued = sent.filter(isWaiting);
   const failed = sent.filter(canRetry), waiting = queued.filter(it => /^waiting/.test(it.status));
   let head, credit = '', facts = '', prompt = '';
   if (dragging) prompt = 'Let go to add';
@@ -122,6 +124,7 @@ function updateFrame() {
     const span = dates.length && (fmtDay(dates[0]) === fmtDay(dates[dates.length - 1]) ? fmtDay(dates[0])
       : `${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}`);
     credit = mode === 'projects' ? 'FL projects become Ableton projects, and the other way around'
+      : mode === 'beats' && skips() ? `The ${pending.length === 1 ? 'video is' : 'videos are'} saved in ${HERE.renders}`
       : !dates.length ? `No publish times yet, so ${pending.length === 1 ? 'it goes' : 'they go'} out right away`
       : dates.length === pending.length ? `Publishing ${span}` : `${dates.length} of ${pending.length} scheduled, ${span}`;
   } else if (waiting.length) {
@@ -142,7 +145,7 @@ function updateFrame() {
   $('browseFolder').hidden = mode !== 'projects';
   put('count', sent.length ? `${sent.filter(it => it.status === 'done').length} of ${list.length} done` : '');
   $('headline').className = head.length > 32 ? 'longer' : head.length > 19 ? 'long' : '';
-  $('clearDone').hidden = !sent.some(it => it.orphan || !isActive(it.status));
+  $('clearDone').hidden = !sent.some(it => !isActive(it.status));
   $('frameBars').hidden = !now;
   if (now) setBars($('frameBars'), now);
 
@@ -161,7 +164,7 @@ darkMode.addEventListener('change', updateFrame);
 
 function updateButtons() {
   const [nb, nr, np] = [items, reels, projects].map(l => l.filter(it => !it.jobId).length);
-  const verb = $('skip').checked ? 'Render' : 'Upload', draft = $('rdraft').checked;
+  const verb = skips() ? 'Render' : 'Upload', draft = $('rdraft').checked;
   $('start').textContent = nb ? `${verb} ${plural(nb, 'beat')}` : `${verb} beats`;
   $('rstart').textContent = draft ? (nr ? `Save ${plural(nr, 'draft')}` : 'Save drafts') : nr ? `Schedule ${plural(nr, 'reel')}` : 'Schedule reels';
   $('pstart').textContent = np ? `Convert ${plural(np, 'project')}` : 'Convert projects';
@@ -193,7 +196,7 @@ function fillStatus(it) {
     if (it.status === 'done' && it.isProject) t = 'Converted';
     else if (it.status === 'done' && it.url)
       t = /^draft: /.test(it.url) ? 'Drafts saved: ' + it.url.slice(7).replaceAll(' · ', ', ')
-        : it.trialDelay !== undefined ? 'Scheduled on ' + it.url.replaceAll(' · ', ', ') : 'Saved as ' + it.url;
+        : it.trialDelay !== undefined ? 'Scheduled on ' + it.url.replaceAll(' · ', ', ') : 'Rendered';
     if (box.textContent !== t) box.textContent = t;
   }
   if (it.bars) setBars(it.bars, it);
@@ -293,7 +296,7 @@ function syncList(ul, list, build) {
   const nodes = new Set(list.map(it => it.node));
   [...ul.children].forEach(n => { if (!nodes.has(n)) n.remove(); });
   list.forEach((it, i) => {
-    const key = [it.jobId, canRetry(it), it.orphan].join();
+    const key = [it.jobId, canRetry(it)].join();
     if (it.key !== key) {
       const n = build(it);
       if (it.node) it.node.replaceWith(n);
@@ -306,7 +309,8 @@ function syncList(ul, list, build) {
 }
 
 // ═══════════════ Beats ═══════════════
-const OPT_IDS = ['tags', 'privacy', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'prompts', 'skip'];
+// The shared tags aren't in here on purpose: they start empty, so one batch's tags don't end up on the next
+const OPT_IDS = ['privacy', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'prompts', 'skip'];
 
 // Beat files are named "<name> <bpm> <producer>", e.g. "NightDrive 140 pk.mp3".
 // The bpm token anchors the split: everything before is the beat name,
@@ -336,12 +340,11 @@ function formatYtTitle(title, bpm, producer, tags) {
   const bpmNum = clean(bpm).toLowerCase().replace('bpm', '').trim() || 'auto';
   const prods = clean(producer).split(',')
     .map(p => clean(p).replace(/^prod\.?\s+/i, '')).filter(Boolean);
-  const prodPart = prods.length <= 1 ? (prods[0] || '')
-    : prods.slice(0, -1).join(', ') + ' and ' + prods[prods.length - 1];
+  const credit = !prods.length ? '' : ', prod ' + (prods.length === 1 ? prods[0] : prods.slice(0, -1).join(', ') + ' and ' + prods[prods.length - 1]);
   const tagPart = clean(tags).split(',').map(clean).filter(Boolean).join(' x ');
   const candidates = [
-    `[Free] ${tagPart ? tagPart + ' ' : ''}type beat - "${title}" ${bpmNum} bpm, prod ${prodPart}`,
-    `[Free] type beat - "${title}" ${bpmNum} bpm, prod ${prodPart}`,
+    `[Free] ${tagPart ? tagPart + ' ' : ''}type beat - "${title}" ${bpmNum} bpm${credit}`,
+    `[Free] type beat - "${title}" ${bpmNum} bpm${credit}`,
     `[Free] type beat - "${title}" ${bpmNum} bpm`,
   ];
   for (const c of candidates) if (c.length <= 100) return c;
@@ -350,11 +353,13 @@ function formatYtTitle(title, bpm, producer, tags) {
 
 // Per-beat values follow the shared ones until edited (null = follow)
 const effTags = it => it.tags !== null ? it.tags : $('tags').value;
-const autoTitle = it => formatYtTitle(it.title, it.bpm, it.producer || 'pk', effTags(it));
+const autoTitle = it => formatYtTitle(it.title, it.bpm, it.producer || me.producer, effTags(it));
 const effTitle = it => it.ytTitle !== null ? it.ytTitle : autoTitle(it);
 const badTitle = t => !t.trim() || t.length > 100 || /[<>]/.test(t);
 const titleNote = t => ({ text: `${t.length}/100`, bad: badTitle(t) });
-const bsUploads = () => $('bsUpload').checked && !$('skip').checked;
+const skips = () => !me.youtube || $('skip').checked;           // render only
+const noYouTube = () => !me.youtube;
+const bsUploads = () => $('bsUpload').checked && !skips();
 
 function addFiles(files) {
   for (const f of files) {
@@ -381,7 +386,7 @@ function itemFromServer(jid, j) {
 }
 
 function beatProblems(it) {
-  const p = [], skip = $('skip').checked, shared = bsUploads() ? '' : $('defBeatstars').value.trim();
+  const p = [], skip = skips(), shared = bsUploads() ? '' : $('defBeatstars').value.trim();
   if (it.beatstars && !URL_RE.test(it.beatstars)) p.push("The BeatStars link isn't a web address");
   else if (!it.beatstars && shared && !URL_RE.test(shared)) p.push("The shared BeatStars link isn't a web address");
   if (!skip && badTitle(effTitle(it))) p.push('The YouTube title needs 1 to 100 characters, without < or >');
@@ -398,6 +403,10 @@ function buildBeat(it) {
       it.skip ? null : effTitle(it),
       it.publishAt && !it.skip ? 'Publishes ' + fmtWhen(it.publishAt) : null,
       it.beatstars ? it.beatstars.replace(/^https?:\/\//, '') : it.bsUpload ? 'Also goes on BeatStars' : null]));
+    const show = h('button', { textContent: SHOW }), acts = h('div', { className: 'acts' }, show);
+    show.onclick = () => openResult(it, 'show');
+    it.fields.push(() => { acts.hidden = !(it.status === 'done' && it.url && !/^http/.test(it.url)); show.title = it.url || ''; });
+    body.append(acts);
   } else {
     const link = h('input', { type: 'url', spellcheck: false });
     // Pasting several links fills this beat and the ones below it, in order
@@ -411,18 +420,18 @@ function buildBeat(it) {
       say(`Filled in ${plural(Math.min(urls.length, targets.length), 'BeatStars link')}, top to bottom` + (extra > 0 ? `. ${extra} left over` : ''));
       link.blur(); render();
     };
-    it.fields.push(() => { link.placeholder = bsUploads() ? 'Added after upload' : $('defBeatstars').value.trim() || 'https://beatstars.com/…'; });
+    const prod = h('input', { title: 'Separate co-producers with commas' });
+    it.fields.push(() => { prod.placeholder = me.producer || 'Your name'; link.placeholder = bsUploads() ? 'Added after upload' : $('defBeatstars').value.trim() || 'https://beatstars.com/…'; });
     body.append(h('div', { className: 'fields' },
-      field(it, 'BPM', h('input', { placeholder: 'Auto', inputMode: 'numeric', title: 'Leave empty to detect it' }), { cls: 's1', get: () => it.bpm, set: v => { it.bpm = v; } }),
-      field(it, 'Producers', h('input', { placeholder: 'pk', title: 'Separate co-producers with commas: pk, frankii' }),
-        { cls: 's2', get: () => it.producer, set: v => { it.producer = v; } }),
+      field(it, 'BPM', h('input', { placeholder: 'Auto', inputMode: 'numeric', title: 'Leave empty to detect it' }), { cls: me.youtube ? 's1' : 's2', get: () => it.bpm, set: v => { it.bpm = v; } }),
+      field(it, 'Producers', prod, { cls: me.youtube ? 's2' : 's3', get: () => it.producer, set: v => { it.producer = v; } }),
       field(it, 'Publish', h('input', { type: 'datetime-local', title: 'Uploads as private, then YouTube publishes it at this time' }),
-        { get: () => it.publishAt, set: v => { it.publishAt = v; }, note: () => ({ text: it.publishAt ? '' : 'Empty: right away', bad: !$('skip').checked && inPast(it.publishAt) }) }),
-      field(it, 'Tags', h('input'), { get: () => effTags(it), set: v => { it.tags = v; },
+        { hide: noYouTube, get: () => it.publishAt, set: v => { it.publishAt = v; }, note: () => ({ text: it.publishAt ? '' : 'Empty: right away', bad: !skips() && inPast(it.publishAt) }) }),
+      field(it, 'Tags', h('input'), { hide: noYouTube, get: () => effTags(it), set: v => { it.tags = v; },
         reset: { text: 'Use shared', on: () => it.tags !== null, run: () => { it.tags = null; } } }),
-      field(it, 'BeatStars link', link, { get: () => it.beatstars, set: v => { it.beatstars = v.trim(); },
+      field(it, 'BeatStars link', link, { hide: noYouTube, get: () => it.beatstars, set: v => { it.beatstars = v.trim(); },
         note: () => ({ text: '', bad: !!it.beatstars && !URL_RE.test(it.beatstars) }) }),
-      field(it, 'YouTube title', h('input'), { cls: 'full', get: () => effTitle(it), set: v => { it.ytTitle = v; }, note: () => titleNote(effTitle(it)),
+      field(it, 'YouTube title', h('input'), { cls: 'full', hide: noYouTube, get: () => effTitle(it), set: v => { it.ytTitle = v; }, note: () => titleNote(effTitle(it)),
         reset: { text: 'Write it for me', on: () => it.ytTitle !== null, run: () => { it.ytTitle = null; } } })));
   }
   body.append(it.notesBox);
@@ -430,8 +439,9 @@ function buildBeat(it) {
     it.fields.forEach(f => f());
     fillStatus(it);
     const notes = locked ? [] : beatProblems(it).map(text => ({ text, kind: 'bad' }));
-    if (!locked && !notes.length && !it.beatstars && !bsUploads() && !$('defBeatstars').value.trim() && !$('skip').checked)
+    if (!locked && !notes.length && !it.beatstars && !bsUploads() && !$('defBeatstars').value.trim() && !skips())
       notes.push({ text: 'No BeatStars link for the description', kind: 'warn' });
+    if (!locked && !it.producer && !me.producer) notes.push({ text: 'No producer name, so the video has no credit. Add yours here or in Settings', kind: 'warn' });
     setNotes(it, notes);
   };
   return h('li', { className: 'row' + (locked ? ' locked' : '') }, body);
@@ -439,7 +449,7 @@ function buildBeat(it) {
 const render = () => syncList($('queue'), items, buildBeat);
 
 const syncBeats = () => {
-  $('defLinkField').hidden = $('bsUpload').checked || $('skip').checked;      // only used when beats aren't sent to BeatStars
+  $('defLinkField').hidden = $('bsUpload').checked || skips();      // only used when beats aren't sent to BeatStars
   items.forEach(it => it.sync && it.sync());
   updateFrame();
 };
@@ -516,7 +526,7 @@ function blockedBy(list, problems) {
 $('start').onclick = async () => {
   const pending = items.filter(it => !it.jobId);
   if (!pending.length || blockedBy(pending, beatProblems)) return;
-  const skip = $('skip').checked, bsUp = bsUploads(), defLink = $('defBeatstars').value.trim();
+  const skip = skips(), bsUp = bsUploads(), defLink = $('defBeatstars').value.trim();
   sending = true;
   try {
     for (const it of pending) {
@@ -540,7 +550,7 @@ $('start').onclick = async () => {
         it.beatstars = it.beatstars || (bsUp ? '' : defLink);
       });
     }
-    if (pending.every(it => it.jobId)) say('All queued. You can close this tab, the app keeps working and quits when it\'s done');
+    if (pending.every(it => it.jobId)) say('All queued. You can minimize Runout, a notification tells you when each one is done');
   } finally {
     sending = false; render();
   }
@@ -570,7 +580,7 @@ const R_OPT_IDS = ['rcaption', 'rcta', 'rctaAll', 'rigMode', 'rtrialDelay', 'rsc
 let channelsLoaded = false;
 
 const activeChannels = () => Object.fromEntries(SERVICES.filter(s => chanSel[s].value).map(s => [s, chanSel[s].value]));
-const saveChannels = () => store.set('beat-uploader-channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
+const saveChannels = () => store.set('channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
 SERVICES.forEach(s => chanSel[s].addEventListener('change', () => { saveChannels(); syncReels(); }));
 
 async function loadChannels(refresh) {
@@ -578,7 +588,7 @@ async function loadChannels(refresh) {
   let r;
   try { r = await (await fetch('/api/buffer/channels' + (refresh ? '?refresh=1' : ''))).json(); }
   catch (e) { r = { channels: [], error: e.message }; }
-  const saved = store.get('beat-uploader-channels');
+  const saved = store.get('channels');
   for (const s of SERVICES) {
     const sel = chanSel[s], mine = (r.channels || []).filter(c => c.service === s);
     sel.replaceChildren(new Option(mine.length ? 'Off' : r.error ? "Buffer isn't connected" : 'Not connected in Buffer', ''));
@@ -851,7 +861,7 @@ $('rstart').onclick = async () => {
       await send(it, '/api/submit_reel', params, renderReels,
         () => { it.igMode = effIg(it); it.channels = chans; it.draft = draft; it.trialDelay = delay; });
     }
-    if (toSend.every(it => it.jobId)) say(note || 'All queued. You can close this tab, uploads keep going');
+    if (toSend.every(it => it.jobId)) say(note || 'All queued. You can minimize Runout, uploads keep going');
   } finally {
     sending = false;
     renderReels();
@@ -911,8 +921,8 @@ function projectFromServer(jid, j) {
 const some = (names, n = 3) => names.length <= n + 1 ? names.join(', ') : `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
 function projectNotes(it) {
   if (!it.jobId) return !it.alone ? [] : [{ kind: 'warn', text: /\.flp$/i.test(it.pick)
-    ? 'A single .flp only finds samples that are still where FL saved them on this Mac. A zip from FL has them all'
-    : 'A single .als only finds samples that are still where Live saved them on this Mac. Drop the whole project folder to be sure' }];
+    ? 'A single .flp only finds samples that are still where FL saved them on this computer. A zip from FL has them all'
+    : 'A single .als only finds samples that are still where Live saved them on this computer. Drop the whole project folder to be sure' }];
   const r = it.status === 'done' && it.result, notes = [];
   if (!r) return notes;
   const toLive = r.to === 'live';
@@ -920,7 +930,7 @@ function projectNotes(it) {
   if (toLive) notes.push({ text: r.sets > 1 ? `Open ${r.main} in Live 12. The other ${r.sets > 2 ? r.sets - 1 + ' sets are' : 'set is'} the FL project's other arrangement${r.sets > 2 ? 's' : ''}` : 'Opens in Live 12' });
   if (r.missing.length) notes.push({ text: `${plural(r.missing.length, 'sample')} missing: ${some(r.missing)}`, kind: 'warn' });
   if (r.absent.length && toLive) notes.push({ text: `Settings that can't move to Ableton: ${some(r.absent, 5)}`, kind: 'warn' });
-  else if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
+  else if (r.absent.length) notes.push({ text: `Not installed on this computer: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
   const devices = Object.entries(r.rebuild).map(([n, k]) => k > 1 ? `${n} ×${k}` : n);
   if (devices.length) notes.push({ text: `${toLive ? "FL's own effects, to rebuild in Live" : "Ableton's own devices, to rebuild in FL"}: ${some(devices, 6)}` });
   if (r.automation) notes.push({ text: `${plural(r.automation, 'automation lane')} didn't carry over` });
@@ -936,8 +946,8 @@ function buildProject(it) {
     it.bars = h('div', { className: 'bars flat' });
     const meta = h('div'), acts = h('div', { className: 'acts' });
     const button = (text, run) => { const b = h('button', { textContent: text }); b.onclick = run; acts.append(b); return b; };
-    const open = button('', () => openProject(it, 'open'));
-    button('Show in Finder', () => openProject(it, 'finder'));
+    const open = button('', () => openResult(it, 'open'));
+    button(SHOW, () => openResult(it, 'show'));
     const again = button('Look for the samples again', () => convertAgain(it));
     it.fields.push(() => {
       const r = it.status === 'done' && it.result;
@@ -999,7 +1009,7 @@ async function convertAgain(it) {
     it.status = 'queued'; it.result = null; say(''); renderProjects();
   } catch (e) { say(`Couldn't convert "${it.title}": ${e.message}`, true); }
 }
-const openProject = (it, what) => post('/api/project/open', { id: it.jobId, what }).catch(e => say(`Couldn't open "${it.title}": ${e.message}`, true));
+const openResult = (it, what) => post('/api/open', { id: it.jobId, what }).catch(e => say(`Couldn't open "${it.title}": ${e.message}`, true));
 
 // ── What the converter knows about your plugins ──
 let infoLoaded = false;
@@ -1021,6 +1031,46 @@ $('plearn').onclick = async () => {
   loadInfo();
 };
 
+// ═══════════════ Settings ═══════════════
+const form = $('settingsForm');
+function showSettings(s) {
+  me = s;
+  document.body.classList.toggle('noYouTube', !me.youtube);
+  $('ytState').textContent = me.youtube ? 'Set up. Google asks you to sign in on the first upload. Choose another file to use a different Google project.'
+    : 'Uploads need a client file from your own Google Cloud project, set up once.';
+  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/runout#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
+  $('ytPick').textContent = me.youtube ? 'Choose another file' : 'Choose client file';
+  form.elements.buffer_key.placeholder = me.buffer ? 'Saved. Paste a new one to replace it' : '';
+  syncBeats();
+}
+async function loadSettings() {
+  try { showSettings(await (await fetch('/api/settings')).json()); } catch (e) {}
+}
+function openSettings() {
+  for (const k of ['producer', 'instagram', 'tiktok', 'email', 'hashtags']) form.elements[k].value = me[k] || '';
+  form.elements.buffer_key.value = ''; $('settingsNotice').textContent = '';
+  $('settings').showModal();
+}
+$('openSettings').onclick = $('ytSetup').onclick = openSettings;
+$('settingsCancel').onclick = () => $('settings').close();
+const settingsFailed = e => { $('settingsNotice').textContent = "That didn't work: " + e.message; };
+form.onsubmit = async e => {
+  e.preventDefault();
+  const newKey = !!form.elements.buffer_key.value.trim();
+  try {
+    showSettings(await post('/api/settings', {}, JSON.stringify(Object.fromEntries(new FormData(form)))));
+    $('settings').close();
+    if (newKey) { channelsLoaded = false; if (mode === 'reels') loadChannels(true); }
+  } catch (err) { settingsFailed(err); }
+};
+$('ytPick').onclick = () => $('ytFile').click();
+$('ytFile').onchange = async () => {
+  const file = $('ytFile').files[0];
+  $('ytFile').value = '';
+  try { if (file) showSettings(await post('/api/youtube_client', {}, file)); $('settingsNotice').textContent = ''; } catch (e) { settingsFailed(e); }
+};
+$('version').textContent = 'Runout ' + HERE.version;
+
 // ═══════════════ Page-wide ═══════════════
 function setMode(m) {
   mode = m;
@@ -1028,7 +1078,7 @@ function setMode(m) {
   document.querySelectorAll('#modes button').forEach(b => {
     if (b.dataset.mode === m) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
-  try { localStorage.setItem('beat-uploader-mode', m); } catch (e) {}
+  if (HERE.saved.mode !== m) store.set('mode', m);
   if (m === 'reels' && !channelsLoaded) loadChannels(false);
   if (m === 'projects' && !infoLoaded) loadInfo();
   updateFrame();
@@ -1082,53 +1132,27 @@ $('clearDone').onclick = async () => {
   await fetch('/api/clear', { method: 'POST' }).catch(() => {});
   for (const list of [items, reels, projects])
     for (let i = list.length - 1; i >= 0; i--)
-      if (list[i].jobId && (list[i].orphan || !isActive(list[i].status))) list.splice(i, 1);
+      if (list[i].jobId && !isActive(list[i].status)) list.splice(i, 1);
   render(); renderReels(); renderProjects();
 };
 
-let pollTimer = null;
-$('quit').onclick = async () => {
-  const n = items.concat(reels, projects).filter(it => it.jobId && !it.orphan && isActive(it.status)).length;
-  if (n && !confirm(`${n === 1 ? '1 job is' : n + ' jobs are'} still going. Quitting stops ${n > 1 ? 'them' : 'it'}. Quit anyway?`)) return;
-  clearInterval(pollTimer);
-  await fetch('/api/quit', { method: 'POST' }).catch(() => {});
-  document.body.replaceChildren(h('div', { className: 'closed' }, h('h2', { textContent: 'Closed' }), h('p', { textContent: 'You can close this tab.' })));
-};
-// Tell the server this tab is gone, so it can quit once the queue is empty
-addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch (e) {} });
+// The app calls this when the window is closed while something is still going
+function askToQuit() {
+  const going = items.concat(reels, projects).filter(it => it.jobId && isActive(it.status)), held = going.filter(it => reels.includes(it)).length;
+  $('quitTitle').textContent = `Still working on ${plural(going.length, 'thing')}`;
+  $('quitText').textContent = [going.length > held ? "Beats and projects that aren't done are cancelled." : '', held ? 'Reels continue the next time you open Runout.' : ''].join(' ').trim();
+  if (!$('quitting').open) $('quitting').showModal();
+}
+$('quitNot').onclick = () => $('quitting').close();
+$('quitNow').onclick = () => post('/api/quit', {});
 
-let serverLost = false, instance = null;
 async function poll() {
-  let data;
-  try {
-    data = await (await fetch('/api/jobs')).json();
-  } catch (e) {
-    if (!serverLost) { serverLost = true; say('Beat Uploader stopped running. Open it again, then reload this page', true); }
-    return;
-  }
-  if (serverLost) { serverLost = false; say('Connected again'); }
-
+  const data = await (await fetch('/api/jobs')).json();
   const kinds = { beat: [items, itemFromServer, render], reel: [reels, reelFromServer, renderReels], project: [projects, projectFromServer, renderProjects] };
   const changed = new Set();
-  if (instance !== data.instance) {
-    if (instance !== null) {
-      // The app restarted: its job ids now mean something else.
-      for (const list of [items, reels, projects])
-        for (let i = list.length - 1; i >= 0; i--) {
-          const it = list[i];
-          if (!it.jobId || it.orphan) continue;
-          if (it.status === 'done') it.orphan = true;
-          else if (it.file) { it.jobId = null; it.status = 'ready'; }
-          else list.splice(i, 1);
-        }
-      say('The app restarted. Anything unfinished is ready to send again');
-      [render, renderReels, renderProjects].forEach(r => changed.add(r));
-    }
-    instance = data.instance;
-  }
   for (const [id, j] of Object.entries(data.jobs)) {
     const jid = +id, [list, fromServer, redraw] = kinds[j.kind];
-    let it = list.find(x => x.jobId === jid && !x.orphan);
+    let it = list.find(x => x.jobId === jid);
     if (!it) { it = fromServer(jid, j); list.push(it); }   // e.g. after a reload
     else if (j.status === it.status && j.url === it.url) continue;
     if (j.status === 'done' && it.status !== 'done') Scene.hit();
@@ -1143,14 +1167,15 @@ async function poll() {
 }
 
 // ── Start ──
-remember('beat-uploader-opts', OPT_IDS, syncBeats);
-remember('beat-uploader-reel-opts', R_OPT_IDS, syncReels);
-remember('beat-uploader-project-opts', P_OPT_IDS, syncProjects);
+remember('opts', OPT_IDS, syncBeats);
+$('tags').addEventListener('input', syncBeats);
+remember('reel-opts', R_OPT_IDS, syncReels);
+remember('project-opts', P_OPT_IDS, syncProjects);
 buildSchemes();
 Scene.init($('scene'));
-setMode((() => { try { const m = localStorage.getItem('beat-uploader-mode'); return MODES[m] ? m : 'beats'; } catch (e) { return 'beats'; } })());
-syncBeats(); syncReels();
+setMode(MODES[HERE.saved.mode] ? HERE.saved.mode : 'beats');
+syncBeats(); syncReels(); loadSettings();
 // Slots free up as posts go out: refresh the readout every few minutes
 setInterval(() => { if (mode === 'reels' && channelsLoaded) loadCapacity(); }, 3 * 60 * 1000);
 poll();
-pollTimer = setInterval(poll, 1000);
+setInterval(() => poll().catch(() => {}), 1000);
