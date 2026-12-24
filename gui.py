@@ -18,7 +18,7 @@ Convert mode: drop an Ableton Live project and get an FL Studio project back,
 or the other way around (see src/daw/convert.py). Also has its own queue.
 
 Background mode: once beats are queued you can close the tab. Processing
-continues (the Mac is kept awake, a notification fires per beat), and the
+continues (the computer is kept awake, a notification fires per beat), and the
 app quits itself when the queue is empty and no page is open.
 
 Stdlib only — no extra GUI dependencies. The server binds to localhost.
@@ -32,17 +32,16 @@ import queue
 import re
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
-import webbrowser
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+from src import app, system
 from src.config import COLOR_SCHEMES, FONT_DIR, pick_random_scheme
 from src.palette import build_palette, ints
 
@@ -73,7 +72,7 @@ _server = None
 
 def _log(msg):
     line = f"{time.strftime('%H:%M:%S')} {msg}"
-    print(line, flush=True)      # → ~/Library/Logs/BeatUploader.log under the .app
+    print(line, flush=True)      # → the log file when it runs as an app
     with _lock:
         _log_lines.append(line)
         del _log_lines[:-500]
@@ -91,39 +90,6 @@ def _is_active(status):
 def _busy_count():
     with _lock:
         return sum(1 for j in _jobs.values() if _is_active(j["status"]))
-
-
-def _notify(msg):
-    """macOS notification banner; silently skipped elsewhere."""
-    if sys.platform != "darwin":
-        return
-    try:
-        subprocess.Popen(
-            ["osascript", "-e", "on run argv",
-             "-e", 'display notification (item 1 of argv) with title "Beat Uploader"',
-             "-e", "end run", msg],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
-
-
-class _KeepAwake:
-    """Hold off idle sleep while jobs run, so set-and-forget batches finish."""
-
-    def __init__(self):
-        self.proc = None
-
-    def on(self):
-        if sys.platform == "darwin" and self.proc is None:
-            try:
-                self.proc = subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())])
-            except OSError:
-                pass
-
-    def off(self):
-        if self.proc is not None:
-            self.proc.terminate()
-            self.proc = None
 
 
 def _remove_quietly(path):
@@ -148,9 +114,7 @@ def _effective_publish_at(job):
 # ── Pipeline worker (one job at a time) ──────────────────────
 
 def _worker():
-    from src.pipeline import render_beat, upload_beat  # heavy import, deferred
-
-    awake = _KeepAwake()
+    awake = system.KeepAwake()
     ran_any = False
     while not _stop.is_set():
         try:
@@ -164,6 +128,7 @@ def _worker():
         awake.on()
         ran_any = True
         try:
+            from src.pipeline import render_beat, upload_beat    # heavy import, deferred
             render = job.get("render")
             if not (render and os.path.exists(render["output"])):
                 _set_status(job_id, "analyzing")
@@ -216,7 +181,7 @@ def _worker():
             _remove_quietly(job["path"])           # the uploaded audio copy
             verb = "rendered" if job["skip_youtube"] else (
                 "scheduled" if job["publish_at"] else "uploaded")
-            _notify(f"✓ {job['title']} {verb}")
+            system.notify(f"✓ {job['title']} {verb}")
         except Exception as e:
             if _stop.is_set():
                 _set_status(job_id, "cancelled")
@@ -224,13 +189,13 @@ def _worker():
             else:
                 _set_status(job_id, f"error: {e}")
                 _log(f"ERROR ({job['title']}): {e}")
-                _notify(f"✗ {job['title']} failed: {e}")
+                system.notify(f"✗ {job['title']} failed: {e}")
 
         if _job_queue.empty() and _busy_count() == 0:
             awake.off()
             if ran_any and not _stop.is_set():
                 _log("Queue finished")
-                _notify("Queue finished")
+                system.notify("Queue finished")
             ran_any = False
     awake.off()
 
@@ -285,7 +250,7 @@ def _reel_due(job, quiet=False):
     return soon
 
 
-REEL_STATE_DIR = os.path.expanduser("~/Library/Application Support/Beat Uploader/reels")
+REEL_STATE_DIR = str(app.DATA / "reels")
 REEL_STATE_FILE = "reels.json"
 WAIT_MIN, WAIT_MAX = 5 * 60, 60 * 60   # s between Buffer checks while reels wait for a slot
 READY = "ready to schedule"
@@ -358,7 +323,8 @@ def _load_reels():
         return
     n = 0
     for job in saved:
-        if not os.path.exists(job.get("path", "")):
+        job["path"] = os.path.join(REEL_STATE_DIR, os.path.basename(job.get("path") or "gone"))
+        if not os.path.exists(job["path"]):
             _log(f"  can't resume {job.get('title')}: its video copy is gone")
             continue
         if not job["status"].startswith("error"):
@@ -402,7 +368,7 @@ def _upload_reel(job_id, awake):
         else:
             _set_status(job_id, f"error: {e}")
             _log(f"ERROR ({job['title']}): {e}")
-            _notify(f"✗ {job['title']} failed: {e}")
+            system.notify(f"✗ {job['title']} failed: {e}")
         return False
     finally:
         _save_reels()
@@ -496,7 +462,7 @@ def _schedule_pass():
         if errors:
             status = "error: " + "; ".join(errors)
             _log(f"ERROR ({job['title']}): {'; '.join(errors)}")
-            _notify(f"✗ {job['title']} failed: {'; '.join(errors)}")
+            system.notify(f"✗ {job['title']} failed: {'; '.join(errors)}")
         elif blocked and job.get("when_full") == "stop":
             status = f"error: Buffer is full ({', '.join(blocked)}) — retry once a post has gone out"
             _log(f"  {job['title']}: Buffer full for {', '.join(blocked)} — not sent (stop mode)")
@@ -511,7 +477,7 @@ def _schedule_pass():
                 _jobs[job_id]["url"] = ("draft: " if job["draft"] else "") + \
                     " · ".join(t[4] for t in _reel_targets(job))
             _remove_quietly(job["path"])
-            _notify(f"✓ {job['title']} {'saved as drafts' if job['draft'] else 'scheduled'} on Buffer")
+            system.notify(f"✓ {job['title']} {'saved as drafts' if job['draft'] else 'scheduled'} on Buffer")
         with _lock:
             _jobs[job_id]["status"] = status
     _save_reels()
@@ -531,7 +497,7 @@ def _reel_worker():
     """Uploads reels one at a time; once the upload queue is empty, schedules
     everything uploaded. Reels that don't fit in Buffer are re-tried when
     their channel's next post goes out."""
-    awake = _KeepAwake()
+    awake = system.KeepAwake()
     next_pass = None
     while not _stop.is_set():
         try:
@@ -550,15 +516,15 @@ def _reel_worker():
 
 # ── Project worker (Ableton Live ↔ FL Studio) ────────────────
 
-FL_PROJECTS = "~/Documents/Image-Line/FL Studio/Projects"
-SAVE_FOLDER = "~/Downloads"       # where conversions go when no folder is given
+FL_PROJECTS = system.tilde(system.DOCUMENTS / "Image-Line/FL Studio/Projects")
+SAVE_FOLDER = system.tilde(system.DOWNLOADS)       # where conversions go when no folder is given
 PROJECT_EXTS = (".als", ".flp", ".zip", ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a")
 BATCH_ID = re.compile(r"^[0-9a-f]{16}$")
 _learning = {"status": ""}        # "reading 40%" while learning plugins, then how it went
 
 
 def _friendly(e):
-    if isinstance(e, PermissionError):
+    if isinstance(e, PermissionError) and system.MAC:
         return (f"macOS blocked access to {e.filename or 'that folder'}. Allow it in System Settings, "
                 "Privacy & Security, Files and Folders")
     return str(e)
@@ -584,14 +550,14 @@ def _project_worker():
                 should_stop=_stop.is_set)
             with _lock:
                 _jobs[job_id].update(status="done", url=result["output"], result=result)
-            _notify(f"✓ {job['title']} converted to {'Ableton Live' if result['to'] == 'live' else 'FL Studio'}")
+            system.notify(f"✓ {job['title']} converted to {'Ableton Live' if result['to'] == 'live' else 'FL Studio'}")
         except Exception as e:
             if _stop.is_set():
                 _set_status(job_id, "cancelled")
             else:
                 _set_status(job_id, f"error: {_friendly(e)}")
                 _log(f"ERROR ({job['title']}): {_friendly(e)}")
-                _notify(f"✗ {job['title']} failed: {_friendly(e)}")
+                system.notify(f"✗ {job['title']} failed: {_friendly(e)}")
 
 
 def _learn_plugins(folder):
@@ -608,16 +574,55 @@ def _learn_plugins(folder):
         _log(f"Learning plugins failed: {_friendly(e)}")
 
 
-def _open_project(job, what):
-    """Open a converted project in its program, or show it in Finder."""
-    result = job.get("result") or {}
+def _open_result(job, what):
+    """Open what a job made in its program, or show it in its folder."""
+    result = job.get("result") or {"output": job.get("url")}
     path = result.get("open") if what == "open" else result.get("output")
     if not path or not os.path.exists(path):
-        _bad("it isn't there any more. Convert it again")
-    if sys.platform != "darwin":
-        _bad("only works on a Mac")
-    if subprocess.run(["/usr/bin/open", path] if what == "open" else ["/usr/bin/open", "-R", path], capture_output=True).returncode:
-        _bad(f"nothing on this Mac opens {os.path.splitext(path)[1]} files" if what == "open" else "Finder couldn't show it")
+        _bad("it isn't there any more")
+    if what == "open" and not system.open_path(path):
+        _bad(f"nothing on this computer opens {os.path.splitext(path)[1]} files")
+    if what != "open" and not system.show_path(path):
+        _bad(f"look for it at {path}")
+
+
+# ── Settings ─────────────────────────────────────────────────
+
+SHOWN_SETTINGS = ("producer", "email", "instagram", "tiktok", "hashtags")
+
+
+def _settings():
+    """What the page shows. Keys and logins never go back to it, only whether they're there."""
+    mine = app.settings()
+    return {**{k: mine[k] for k in SHOWN_SETTINGS}, "buffer": bool(mine["buffer_key"]),
+            "youtube": os.path.exists(app.AUTH / "client_secret.json")}
+
+
+def _save_settings(body):
+    global _channels_cache
+    try:
+        new = json.loads(body)
+        assert isinstance(new, dict)
+    except (ValueError, AssertionError):
+        _bad("couldn't read those settings")
+    if not new.get("buffer_key"):                  # left empty: keep the one we have
+        new.pop("buffer_key", None)
+    app.save_settings({k: v for k, v in new.items() if k in SHOWN_SETTINGS + ("buffer_key",)})
+    _channels_cache = None
+    return _settings()
+
+
+def _save_youtube_client(body):
+    """The OAuth client file from Google Cloud. A different one needs a new sign-in."""
+    try:
+        ok = {"client_id", "client_secret"} <= set(json.loads(body)["installed"])
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        _bad("that isn't a Google client file for a desktop app")
+    app.write_private(app.AUTH / "client_secret.json", body.decode())
+    _remove_quietly(app.AUTH / "token.json")
+    return _settings()
 
 
 def _buffer_capacity():
@@ -767,6 +772,8 @@ class Handler(BaseHTTPRequestHandler):
             from src.daw.wrapper import known_plugins
             self._json({"plugins": known_plugins(), "learning": _learning["status"],
                         "save_to": SAVE_FOLDER, "fl_projects": FL_PROJECTS})
+        elif path == "/api/settings":
+            self._json(_settings())
         elif path == "/api/busy":           # used by the .app's quit handler
             self._send(str(_busy_count()), "text/plain")
         else:
@@ -787,12 +794,16 @@ class Handler(BaseHTTPRequestHandler):
 
         handle = {"/api/submit": self._handle_submit, "/api/submit_reel": self._handle_reel,
                   "/api/project/file": self._handle_project_file, "/api/submit_project": self._handle_project,
-                  "/api/project/again": self._handle_project_again, "/api/project/open": self._handle_project_open}.get(parsed.path)
+                  "/api/project/again": self._handle_project_again, "/api/open": self._handle_open,
+                  "/api/settings": lambda q, size: _save_settings(self._body(size)),
+                  "/api/youtube_client": lambda q, size: _save_youtube_client(self._body(size))}.get(parsed.path)
         if handle:
+            self._unread = size
             try:
-                self._json({"id": handle(q, size)})
+                done = handle(q, size)
+                self._json(done if isinstance(done, dict) else {"id": done})
             except ValueError as e:
-                self.rfile.read(size)
+                self.rfile.read(self._unread)
                 self._json({"error": str(e)}, 400)
             return
 
@@ -871,7 +882,7 @@ class Handler(BaseHTTPRequestHandler):
             "filename": filename,
             "title": title,
             "bpm": q.get("bpm", "").strip() or None,
-            "producer": q.get("producer", "").strip() or "pk",
+            "producer": q.get("producer", "").strip() or app.settings()["producer"],
             "tags": [t.strip() for t in q.get("tags", "").split(",") if t.strip()],
             "beatstars_url": beatstars,
             "yt_title": yt_title,
@@ -984,9 +995,18 @@ class Handler(BaseHTTPRequestHandler):
         _log(f"Converting again: {job['title']}")
         return q["id"]
 
-    def _handle_project_open(self, q, size):
-        _open_project(self._project_job(q), q.get("what"))
+    def _handle_open(self, q, size):
+        with _lock:
+            job = _jobs.get(int(q.get("id", 0) or 0))
+        _open_result(job or _bad("it's gone from the list"), q.get("what"))
         return q["id"]
+
+    def _body(self, size, most=1 << 20):
+        self._unread = 0
+        if size > most:
+            self.close_connection = True
+            _bad("that file is too large")
+        return self.rfile.read(size)
 
     def _handle_reel(self, q, size):
         filename = os.path.basename(q.get("filename", "reel.mp4"))
@@ -1121,6 +1141,7 @@ UI_FILES = {
     "style.css": "text/css; charset=utf-8",
     "scene.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "icon.svg": "image/svg+xml",
 }
 
 
@@ -1137,34 +1158,22 @@ def _palettes():
 
 def _page():
     with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
-        return f.read().replace("__PALETTES__", json.dumps(_palettes()))
-
-
-
-def _open_browser(url):
-    """Open *url* in the default browser.
-
-    Python's webbrowser module shells out to osascript on macOS, which can
-    silently do nothing when we're launched from the .app bundle's shell
-    context — /usr/bin/open works from anywhere."""
-    if sys.platform == "darwin":
-        subprocess.Popen(["/usr/bin/open", url])
-    else:
-        webbrowser.open(url)
+        page = f.read()
+    here = {"mac": system.MAC, "windows": system.WINDOWS, "version": app.VERSION, "renders": system.tilde(app.RENDERS)}
+    return page.replace("__PALETTES__", json.dumps(_palettes())).replace("__HERE__", json.dumps(here))
 
 
 def main():
     global UPLOAD_DIR, _server
-    ap = argparse.ArgumentParser(description="Beat Uploader web GUI")
+    ap = argparse.ArgumentParser(description=app.NAME)
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
     args = ap.parse_args()
 
-    if sys.platform == "darwin":
-        # The YouTube sign-in flow uses webbrowser too — route it through
-        # /usr/bin/open for the same reason as _open_browser.
-        webbrowser.register("macos-open", None,
-                            webbrowser.GenericBrowser(["/usr/bin/open", "%s"]), preferred=True)
+    for stream in (sys.stdout, sys.stderr):        # a Windows console can't print every character
+        if stream:
+            stream.reconfigure(errors="replace")
+    system.fix_webbrowser()
 
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
@@ -1176,19 +1185,20 @@ def main():
             urllib.request.urlopen(f"http://127.0.0.1:{args.port}/api/busy", timeout=1)
             print(f"Already running — opening http://127.0.0.1:{args.port}", flush=True)
             if not args.no_browser:
-                _open_browser(f"http://127.0.0.1:{args.port}")
+                system.open_url(f"http://127.0.0.1:{args.port}")
             return
         except Exception:
             server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     _server = server
     port = server.server_address[1]
-    UPLOAD_DIR = tempfile.mkdtemp(prefix="beat-uploader-")
+    UPLOAD_DIR = tempfile.mkdtemp(prefix="runout-")
+    app.move_in(log=_log)
     os.makedirs(REEL_STATE_DIR, exist_ok=True)
     _load_reels()
 
     # Dock quit / `kill` / closing the Terminal window → same clean shutdown
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):      # Windows has no SIGHUP
         signal.signal(sig, lambda signum, frame: _request_shutdown(signal.Signals(signum).name))
 
     worker = threading.Thread(target=_worker, daemon=True)
@@ -1200,9 +1210,9 @@ def main():
     threading.Thread(target=_watchdog, daemon=True).start()
 
     url = f"http://127.0.0.1:{port}"
-    print(f"Beat Uploader GUI: {url}  (Ctrl-C or the page's quit link to stop)", flush=True)
+    print(f"{app.NAME} {app.VERSION}: {url}  (Ctrl-C or the page's quit link to stop)", flush=True)
     if not args.no_browser:
-        threading.Timer(0.5, lambda: _open_browser(url)).start()
+        threading.Timer(0.5, lambda: system.open_url(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1216,7 +1226,7 @@ def main():
         _save_reels()
         server.server_close()
         shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
-        print("Beat Uploader stopped", flush=True)
+        print(f"{app.NAME} stopped", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// Beat Uploader page. Sections: helpers · theme and frame · beats · reels · projects · server polling
+// Runout's page. Sections: helpers · theme and frame · beats · reels · projects · settings · server polling
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -10,6 +10,15 @@ const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) { return {}; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
+// What people chose while the app was called Beat Uploader
+try {
+  for (const k of ['opts', 'channels', 'mode', 'reel-opts', 'project-opts']) {
+    const old = localStorage.getItem('beat-uploader-' + k);
+    if (old !== null && localStorage.getItem('runout-' + k) === null) localStorage.setItem('runout-' + k, old);
+  }
+} catch (e) {}
+const SHOW = HERE.mac ? 'Show in Finder' : HERE.windows ? 'Show in File Explorer' : 'Show in folder';
+let me = { producer: '', youtube: true, buffer: true };       // from Settings
 
 const items = [], reels = [], projects = [];
 let mode = 'beats';
@@ -73,7 +82,7 @@ function remember(key, ids, onChange) {
 // ═══════════════ Theme and frame ═══════════════
 const DEFAULT_SCHEME = 'ember';
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
-let scheme = store.get('beat-uploader-opts').scheme || '';       // '' = random
+let scheme = store.get('runout-opts').scheme || '';       // '' = random
 if (!PALETTES[scheme]) scheme = '';
 let dragging = false;
 const rgb = c => `rgb(${c.join(' ')})`;
@@ -84,7 +93,7 @@ function buildSchemes() {
     const inp = h('input', { type: 'radio', name: 'scheme', value: key, checked: key === scheme, ariaLabel: name });
     inp.onchange = () => {
       scheme = key;
-      store.set('beat-uploader-opts', Object.assign(store.get('beat-uploader-opts'), { scheme }));
+      store.set('runout-opts', Object.assign(store.get('runout-opts'), { scheme }));
       updateFrame();
     };
     const lab = h('label', { title: name, className: key ? '' : 'any' }, inp, h('i'));
@@ -122,6 +131,7 @@ function updateFrame() {
     const span = dates.length && (fmtDay(dates[0]) === fmtDay(dates[dates.length - 1]) ? fmtDay(dates[0])
       : `${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}`);
     credit = mode === 'projects' ? 'FL projects become Ableton projects, and the other way around'
+      : mode === 'beats' && skips() ? `The ${pending.length === 1 ? 'video is' : 'videos are'} saved in ${HERE.renders}`
       : !dates.length ? `No publish times yet, so ${pending.length === 1 ? 'it goes' : 'they go'} out right away`
       : dates.length === pending.length ? `Publishing ${span}` : `${dates.length} of ${pending.length} scheduled, ${span}`;
   } else if (waiting.length) {
@@ -161,7 +171,7 @@ darkMode.addEventListener('change', updateFrame);
 
 function updateButtons() {
   const [nb, nr, np] = [items, reels, projects].map(l => l.filter(it => !it.jobId).length);
-  const verb = $('skip').checked ? 'Render' : 'Upload', draft = $('rdraft').checked;
+  const verb = skips() ? 'Render' : 'Upload', draft = $('rdraft').checked;
   $('start').textContent = nb ? `${verb} ${plural(nb, 'beat')}` : `${verb} beats`;
   $('rstart').textContent = draft ? (nr ? `Save ${plural(nr, 'draft')}` : 'Save drafts') : nr ? `Schedule ${plural(nr, 'reel')}` : 'Schedule reels';
   $('pstart').textContent = np ? `Convert ${plural(np, 'project')}` : 'Convert projects';
@@ -193,7 +203,7 @@ function fillStatus(it) {
     if (it.status === 'done' && it.isProject) t = 'Converted';
     else if (it.status === 'done' && it.url)
       t = /^draft: /.test(it.url) ? 'Drafts saved: ' + it.url.slice(7).replaceAll(' · ', ', ')
-        : it.trialDelay !== undefined ? 'Scheduled on ' + it.url.replaceAll(' · ', ', ') : 'Saved as ' + it.url;
+        : it.trialDelay !== undefined ? 'Scheduled on ' + it.url.replaceAll(' · ', ', ') : 'Rendered';
     if (box.textContent !== t) box.textContent = t;
   }
   if (it.bars) setBars(it.bars, it);
@@ -306,7 +316,8 @@ function syncList(ul, list, build) {
 }
 
 // ═══════════════ Beats ═══════════════
-const OPT_IDS = ['tags', 'privacy', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'prompts', 'skip'];
+// The shared tags aren't in here on purpose: they start empty, so one batch's tags don't end up on the next
+const OPT_IDS = ['privacy', 'defBeatstars', 'schedEvery', 'bsUpload', 'deleteRender', 'prompts', 'skip'];
 
 // Beat files are named "<name> <bpm> <producer>", e.g. "NightDrive 140 pk.mp3".
 // The bpm token anchors the split: everything before is the beat name,
@@ -336,12 +347,11 @@ function formatYtTitle(title, bpm, producer, tags) {
   const bpmNum = clean(bpm).toLowerCase().replace('bpm', '').trim() || 'auto';
   const prods = clean(producer).split(',')
     .map(p => clean(p).replace(/^prod\.?\s+/i, '')).filter(Boolean);
-  const prodPart = prods.length <= 1 ? (prods[0] || '')
-    : prods.slice(0, -1).join(', ') + ' and ' + prods[prods.length - 1];
+  const credit = !prods.length ? '' : ', prod ' + (prods.length === 1 ? prods[0] : prods.slice(0, -1).join(', ') + ' and ' + prods[prods.length - 1]);
   const tagPart = clean(tags).split(',').map(clean).filter(Boolean).join(' x ');
   const candidates = [
-    `[Free] ${tagPart ? tagPart + ' ' : ''}type beat - "${title}" ${bpmNum} bpm, prod ${prodPart}`,
-    `[Free] type beat - "${title}" ${bpmNum} bpm, prod ${prodPart}`,
+    `[Free] ${tagPart ? tagPart + ' ' : ''}type beat - "${title}" ${bpmNum} bpm${credit}`,
+    `[Free] type beat - "${title}" ${bpmNum} bpm${credit}`,
     `[Free] type beat - "${title}" ${bpmNum} bpm`,
   ];
   for (const c of candidates) if (c.length <= 100) return c;
@@ -350,11 +360,13 @@ function formatYtTitle(title, bpm, producer, tags) {
 
 // Per-beat values follow the shared ones until edited (null = follow)
 const effTags = it => it.tags !== null ? it.tags : $('tags').value;
-const autoTitle = it => formatYtTitle(it.title, it.bpm, it.producer || 'pk', effTags(it));
+const autoTitle = it => formatYtTitle(it.title, it.bpm, it.producer || me.producer, effTags(it));
 const effTitle = it => it.ytTitle !== null ? it.ytTitle : autoTitle(it);
 const badTitle = t => !t.trim() || t.length > 100 || /[<>]/.test(t);
 const titleNote = t => ({ text: `${t.length}/100`, bad: badTitle(t) });
-const bsUploads = () => $('bsUpload').checked && !$('skip').checked;
+const skips = () => !me.youtube || $('skip').checked;           // render only
+const noYouTube = () => !me.youtube;
+const bsUploads = () => $('bsUpload').checked && !skips();
 
 function addFiles(files) {
   for (const f of files) {
@@ -381,7 +393,7 @@ function itemFromServer(jid, j) {
 }
 
 function beatProblems(it) {
-  const p = [], skip = $('skip').checked, shared = bsUploads() ? '' : $('defBeatstars').value.trim();
+  const p = [], skip = skips(), shared = bsUploads() ? '' : $('defBeatstars').value.trim();
   if (it.beatstars && !URL_RE.test(it.beatstars)) p.push("The BeatStars link isn't a web address");
   else if (!it.beatstars && shared && !URL_RE.test(shared)) p.push("The shared BeatStars link isn't a web address");
   if (!skip && badTitle(effTitle(it))) p.push('The YouTube title needs 1 to 100 characters, without < or >');
@@ -398,6 +410,10 @@ function buildBeat(it) {
       it.skip ? null : effTitle(it),
       it.publishAt && !it.skip ? 'Publishes ' + fmtWhen(it.publishAt) : null,
       it.beatstars ? it.beatstars.replace(/^https?:\/\//, '') : it.bsUpload ? 'Also goes on BeatStars' : null]));
+    const show = h('button', { textContent: SHOW }), acts = h('div', { className: 'acts' }, show);
+    show.onclick = () => openResult(it, 'show');
+    it.fields.push(() => { acts.hidden = !(it.status === 'done' && it.url && !/^http/.test(it.url)); show.title = it.url || ''; });
+    body.append(acts);
   } else {
     const link = h('input', { type: 'url', spellcheck: false });
     // Pasting several links fills this beat and the ones below it, in order
@@ -411,18 +427,18 @@ function buildBeat(it) {
       say(`Filled in ${plural(Math.min(urls.length, targets.length), 'BeatStars link')}, top to bottom` + (extra > 0 ? `. ${extra} left over` : ''));
       link.blur(); render();
     };
-    it.fields.push(() => { link.placeholder = bsUploads() ? 'Added after upload' : $('defBeatstars').value.trim() || 'https://beatstars.com/…'; });
+    const prod = h('input', { title: 'Separate co-producers with commas' });
+    it.fields.push(() => { prod.placeholder = me.producer || 'Your name'; link.placeholder = bsUploads() ? 'Added after upload' : $('defBeatstars').value.trim() || 'https://beatstars.com/…'; });
     body.append(h('div', { className: 'fields' },
-      field(it, 'BPM', h('input', { placeholder: 'Auto', inputMode: 'numeric', title: 'Leave empty to detect it' }), { cls: 's1', get: () => it.bpm, set: v => { it.bpm = v; } }),
-      field(it, 'Producers', h('input', { placeholder: 'pk', title: 'Separate co-producers with commas: pk, frankii' }),
-        { cls: 's2', get: () => it.producer, set: v => { it.producer = v; } }),
+      field(it, 'BPM', h('input', { placeholder: 'Auto', inputMode: 'numeric', title: 'Leave empty to detect it' }), { cls: me.youtube ? 's1' : 's2', get: () => it.bpm, set: v => { it.bpm = v; } }),
+      field(it, 'Producers', prod, { cls: me.youtube ? 's2' : 's3', get: () => it.producer, set: v => { it.producer = v; } }),
       field(it, 'Publish', h('input', { type: 'datetime-local', title: 'Uploads as private, then YouTube publishes it at this time' }),
-        { get: () => it.publishAt, set: v => { it.publishAt = v; }, note: () => ({ text: it.publishAt ? '' : 'Empty: right away', bad: !$('skip').checked && inPast(it.publishAt) }) }),
-      field(it, 'Tags', h('input'), { get: () => effTags(it), set: v => { it.tags = v; },
+        { hide: noYouTube, get: () => it.publishAt, set: v => { it.publishAt = v; }, note: () => ({ text: it.publishAt ? '' : 'Empty: right away', bad: !skips() && inPast(it.publishAt) }) }),
+      field(it, 'Tags', h('input'), { hide: noYouTube, get: () => effTags(it), set: v => { it.tags = v; },
         reset: { text: 'Use shared', on: () => it.tags !== null, run: () => { it.tags = null; } } }),
-      field(it, 'BeatStars link', link, { get: () => it.beatstars, set: v => { it.beatstars = v.trim(); },
+      field(it, 'BeatStars link', link, { hide: noYouTube, get: () => it.beatstars, set: v => { it.beatstars = v.trim(); },
         note: () => ({ text: '', bad: !!it.beatstars && !URL_RE.test(it.beatstars) }) }),
-      field(it, 'YouTube title', h('input'), { cls: 'full', get: () => effTitle(it), set: v => { it.ytTitle = v; }, note: () => titleNote(effTitle(it)),
+      field(it, 'YouTube title', h('input'), { cls: 'full', hide: noYouTube, get: () => effTitle(it), set: v => { it.ytTitle = v; }, note: () => titleNote(effTitle(it)),
         reset: { text: 'Write it for me', on: () => it.ytTitle !== null, run: () => { it.ytTitle = null; } } })));
   }
   body.append(it.notesBox);
@@ -430,8 +446,9 @@ function buildBeat(it) {
     it.fields.forEach(f => f());
     fillStatus(it);
     const notes = locked ? [] : beatProblems(it).map(text => ({ text, kind: 'bad' }));
-    if (!locked && !notes.length && !it.beatstars && !bsUploads() && !$('defBeatstars').value.trim() && !$('skip').checked)
+    if (!locked && !notes.length && !it.beatstars && !bsUploads() && !$('defBeatstars').value.trim() && !skips())
       notes.push({ text: 'No BeatStars link for the description', kind: 'warn' });
+    if (!locked && !it.producer && !me.producer) notes.push({ text: 'No producer name, so the video has no credit. Add yours here or in Settings', kind: 'warn' });
     setNotes(it, notes);
   };
   return h('li', { className: 'row' + (locked ? ' locked' : '') }, body);
@@ -439,7 +456,7 @@ function buildBeat(it) {
 const render = () => syncList($('queue'), items, buildBeat);
 
 const syncBeats = () => {
-  $('defLinkField').hidden = $('bsUpload').checked || $('skip').checked;      // only used when beats aren't sent to BeatStars
+  $('defLinkField').hidden = $('bsUpload').checked || skips();      // only used when beats aren't sent to BeatStars
   items.forEach(it => it.sync && it.sync());
   updateFrame();
 };
@@ -516,7 +533,7 @@ function blockedBy(list, problems) {
 $('start').onclick = async () => {
   const pending = items.filter(it => !it.jobId);
   if (!pending.length || blockedBy(pending, beatProblems)) return;
-  const skip = $('skip').checked, bsUp = bsUploads(), defLink = $('defBeatstars').value.trim();
+  const skip = skips(), bsUp = bsUploads(), defLink = $('defBeatstars').value.trim();
   sending = true;
   try {
     for (const it of pending) {
@@ -570,7 +587,7 @@ const R_OPT_IDS = ['rcaption', 'rcta', 'rctaAll', 'rigMode', 'rtrialDelay', 'rsc
 let channelsLoaded = false;
 
 const activeChannels = () => Object.fromEntries(SERVICES.filter(s => chanSel[s].value).map(s => [s, chanSel[s].value]));
-const saveChannels = () => store.set('beat-uploader-channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
+const saveChannels = () => store.set('runout-channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
 SERVICES.forEach(s => chanSel[s].addEventListener('change', () => { saveChannels(); syncReels(); }));
 
 async function loadChannels(refresh) {
@@ -578,7 +595,7 @@ async function loadChannels(refresh) {
   let r;
   try { r = await (await fetch('/api/buffer/channels' + (refresh ? '?refresh=1' : ''))).json(); }
   catch (e) { r = { channels: [], error: e.message }; }
-  const saved = store.get('beat-uploader-channels');
+  const saved = store.get('runout-channels');
   for (const s of SERVICES) {
     const sel = chanSel[s], mine = (r.channels || []).filter(c => c.service === s);
     sel.replaceChildren(new Option(mine.length ? 'Off' : r.error ? "Buffer isn't connected" : 'Not connected in Buffer', ''));
@@ -911,8 +928,8 @@ function projectFromServer(jid, j) {
 const some = (names, n = 3) => names.length <= n + 1 ? names.join(', ') : `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
 function projectNotes(it) {
   if (!it.jobId) return !it.alone ? [] : [{ kind: 'warn', text: /\.flp$/i.test(it.pick)
-    ? 'A single .flp only finds samples that are still where FL saved them on this Mac. A zip from FL has them all'
-    : 'A single .als only finds samples that are still where Live saved them on this Mac. Drop the whole project folder to be sure' }];
+    ? 'A single .flp only finds samples that are still where FL saved them on this computer. A zip from FL has them all'
+    : 'A single .als only finds samples that are still where Live saved them on this computer. Drop the whole project folder to be sure' }];
   const r = it.status === 'done' && it.result, notes = [];
   if (!r) return notes;
   const toLive = r.to === 'live';
@@ -920,7 +937,7 @@ function projectNotes(it) {
   if (toLive) notes.push({ text: r.sets > 1 ? `Open ${r.main} in Live 12. The other ${r.sets > 2 ? r.sets - 1 + ' sets are' : 'set is'} the FL project's other arrangement${r.sets > 2 ? 's' : ''}` : 'Opens in Live 12' });
   if (r.missing.length) notes.push({ text: `${plural(r.missing.length, 'sample')} missing: ${some(r.missing)}`, kind: 'warn' });
   if (r.absent.length && toLive) notes.push({ text: `Settings that can't move to Ableton: ${some(r.absent, 5)}`, kind: 'warn' });
-  else if (r.absent.length) notes.push({ text: `Not installed on this Mac: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
+  else if (r.absent.length) notes.push({ text: `Not installed on this computer: ${some(r.absent, 5)}. Install them and reopen the project, their settings are kept`, kind: 'warn' });
   const devices = Object.entries(r.rebuild).map(([n, k]) => k > 1 ? `${n} ×${k}` : n);
   if (devices.length) notes.push({ text: `${toLive ? "FL's own effects, to rebuild in Live" : "Ableton's own devices, to rebuild in FL"}: ${some(devices, 6)}` });
   if (r.automation) notes.push({ text: `${plural(r.automation, 'automation lane')} didn't carry over` });
@@ -936,8 +953,8 @@ function buildProject(it) {
     it.bars = h('div', { className: 'bars flat' });
     const meta = h('div'), acts = h('div', { className: 'acts' });
     const button = (text, run) => { const b = h('button', { textContent: text }); b.onclick = run; acts.append(b); return b; };
-    const open = button('', () => openProject(it, 'open'));
-    button('Show in Finder', () => openProject(it, 'finder'));
+    const open = button('', () => openResult(it, 'open'));
+    button(SHOW, () => openResult(it, 'show'));
     const again = button('Look for the samples again', () => convertAgain(it));
     it.fields.push(() => {
       const r = it.status === 'done' && it.result;
@@ -999,7 +1016,7 @@ async function convertAgain(it) {
     it.status = 'queued'; it.result = null; say(''); renderProjects();
   } catch (e) { say(`Couldn't convert "${it.title}": ${e.message}`, true); }
 }
-const openProject = (it, what) => post('/api/project/open', { id: it.jobId, what }).catch(e => say(`Couldn't open "${it.title}": ${e.message}`, true));
+const openResult = (it, what) => post('/api/open', { id: it.jobId, what }).catch(e => say(`Couldn't open "${it.title}": ${e.message}`, true));
 
 // ── What the converter knows about your plugins ──
 let infoLoaded = false;
@@ -1021,6 +1038,46 @@ $('plearn').onclick = async () => {
   loadInfo();
 };
 
+// ═══════════════ Settings ═══════════════
+const form = $('settingsForm');
+function showSettings(s) {
+  me = s;
+  document.body.classList.toggle('noYouTube', !me.youtube);
+  $('ytState').textContent = me.youtube ? 'Set up. Google asks you to sign in on the first upload. Choose another file to use a different Google project.'
+    : 'Uploads need a client file from your own Google Cloud project, set up once.';
+  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/beat-uploader#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
+  $('ytPick').textContent = me.youtube ? 'Choose another file' : 'Choose client file';
+  form.elements.buffer_key.placeholder = me.buffer ? 'Saved. Paste a new one to replace it' : '';
+  syncBeats();
+}
+async function loadSettings() {
+  try { showSettings(await (await fetch('/api/settings')).json()); } catch (e) {}
+}
+function openSettings() {
+  for (const k of ['producer', 'instagram', 'tiktok', 'email', 'hashtags']) form.elements[k].value = me[k] || '';
+  form.elements.buffer_key.value = ''; $('settingsNotice').textContent = '';
+  $('settings').showModal();
+}
+$('openSettings').onclick = $('ytSetup').onclick = openSettings;
+$('settingsCancel').onclick = () => $('settings').close();
+const settingsFailed = e => { $('settingsNotice').textContent = "That didn't work: " + e.message; };
+form.onsubmit = async e => {
+  e.preventDefault();
+  const newKey = !!form.elements.buffer_key.value.trim();
+  try {
+    showSettings(await post('/api/settings', {}, JSON.stringify(Object.fromEntries(new FormData(form)))));
+    $('settings').close();
+    if (newKey) { channelsLoaded = false; if (mode === 'reels') loadChannels(true); }
+  } catch (err) { settingsFailed(err); }
+};
+$('ytPick').onclick = () => $('ytFile').click();
+$('ytFile').onchange = async () => {
+  const file = $('ytFile').files[0];
+  $('ytFile').value = '';
+  try { if (file) showSettings(await post('/api/youtube_client', {}, file)); $('settingsNotice').textContent = ''; } catch (e) { settingsFailed(e); }
+};
+$('version').textContent = 'Runout ' + HERE.version;
+
 // ═══════════════ Page-wide ═══════════════
 function setMode(m) {
   mode = m;
@@ -1028,7 +1085,7 @@ function setMode(m) {
   document.querySelectorAll('#modes button').forEach(b => {
     if (b.dataset.mode === m) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
-  try { localStorage.setItem('beat-uploader-mode', m); } catch (e) {}
+  try { localStorage.setItem('runout-mode', m); } catch (e) {}
   if (m === 'reels' && !channelsLoaded) loadChannels(false);
   if (m === 'projects' && !infoLoaded) loadInfo();
   updateFrame();
@@ -1103,7 +1160,7 @@ async function poll() {
   try {
     data = await (await fetch('/api/jobs')).json();
   } catch (e) {
-    if (!serverLost) { serverLost = true; say('Beat Uploader stopped running. Open it again, then reload this page', true); }
+    if (!serverLost) { serverLost = true; say('Runout stopped running. Open it again, then reload this page', true); }
     return;
   }
   if (serverLost) { serverLost = false; say('Connected again'); }
@@ -1143,13 +1200,14 @@ async function poll() {
 }
 
 // ── Start ──
-remember('beat-uploader-opts', OPT_IDS, syncBeats);
-remember('beat-uploader-reel-opts', R_OPT_IDS, syncReels);
-remember('beat-uploader-project-opts', P_OPT_IDS, syncProjects);
+remember('runout-opts', OPT_IDS, syncBeats);
+$('tags').addEventListener('input', syncBeats);
+remember('runout-reel-opts', R_OPT_IDS, syncReels);
+remember('runout-project-opts', P_OPT_IDS, syncProjects);
 buildSchemes();
 Scene.init($('scene'));
-setMode((() => { try { const m = localStorage.getItem('beat-uploader-mode'); return MODES[m] ? m : 'beats'; } catch (e) { return 'beats'; } })());
-syncBeats(); syncReels();
+setMode((() => { try { const m = localStorage.getItem('runout-mode'); return MODES[m] ? m : 'beats'; } catch (e) { return 'beats'; } })());
+syncBeats(); syncReels(); loadSettings();
 // Slots free up as posts go out: refresh the readout every few minutes
 setInterval(() => { if (mode === 'reels' && channelsLoaded) loadCapacity(); }, 3 * 60 * 1000);
 poll();

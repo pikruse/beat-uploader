@@ -10,10 +10,10 @@ import click
 @click.command()
 @click.option('--audio', required=True, help='Path to audio file (mp3/wav)')
 @click.option('--title', default='Track Title', help='Track title')
-@click.option('--producer', default='Producer', help='Producer name')
+@click.option('--producer', default='', help='Producer name')
 @click.option('--bpm', default=None, help='BPM override (auto-detected from audio if omitted)')
 @click.option('--key', default=None, help='Key override, e.g. "Cm" (auto-detected if omitted)')
-@click.option('--output', default='output/output.mp4', help='Output file path')
+@click.option('--output', default=None, help='Output file path (default: your Movies/Videos folder, under Runout)')
 @click.option('--scheme', default=None,
               help='Color scheme (fire/cyber/violet/ember/arctic/lime). Random if omitted.')
 @click.option('--duration', default=None, type=float, help='Limit duration in seconds')

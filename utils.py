@@ -1,15 +1,9 @@
 # utils.py
 """Static SEO description template and title formatter for YouTube beat uploads."""
 
-import os
 import re
-from dotenv import load_dotenv
 
-load_dotenv()
-
-CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "")
-TIKTOK = os.getenv("TIKTOK", "")
-INSTAGRAM = os.getenv("INSTAGRAM", "")
+from src import app
 
 
 def generate_description(
@@ -33,6 +27,7 @@ def generate_description(
     Returns:
         Formatted description string.
     """
+    mine = app.settings()
     lines: list[str] = []
 
     # ── Purchase link (most important — above the fold) ──
@@ -41,13 +36,14 @@ def generate_description(
         lines.append("")
 
     # ── Title + credit ──
-    lines.append(f'"{title}" — prod {producer}')
+    lines.append(f'"{title}" — prod {producer}' if producer else f'"{title}"')
     lines.append("")
 
     # ── Beat info block ──
     lines.append("── Beat Info ──")
     lines.append(f"Title: {title}")
-    lines.append(f"Prod: {producer}")
+    if producer:
+        lines.append(f"Prod: {producer}")
     lines.append(f"BPM: {bpm}")
     lines.append(f"Key: {key}")
     lines.append("")
@@ -59,37 +55,21 @@ def generate_description(
         lines.append("")
 
     # ── Contact ──
-    if CONTACT_EMAIL:
-        lines.append(f"📧 Business Inquiries: {CONTACT_EMAIL}")
+    if mine["email"]:
+        lines.append(f"📧 Business Inquiries: {mine['email']}")
         lines.append("")
 
     # ── Socials ──
-    if TIKTOK or INSTAGRAM:
+    if mine["tiktok"] or mine["instagram"]:
         lines.append("── Socials ──")
-        if INSTAGRAM:
-            lines.append(f"Instagram: https://instagram.com/{INSTAGRAM}")
-        if TIKTOK:
-            lines.append(f"TikTok: https://tiktok.com/@{TIKTOK}")
+        if mine["instagram"]:
+            lines.append(f"Instagram: https://instagram.com/{mine['instagram'].lstrip('@')}")
+        if mine["tiktok"]:
+            lines.append(f"TikTok: https://tiktok.com/@{mine['tiktok'].lstrip('@')}")
         lines.append("")
 
     # ── Hashtags (YouTube indexes these for search) ──
-    hashtags = ["#typebeat", 
-                "#beats", 
-                "#instrumental", 
-                "#freebeat", 
-                "#prod_pk", 
-                "#pk", 
-                "#glo", 
-                "#digicore", 
-                "#underground",
-                "#hiphop",
-                "#rap",
-                "#trap",
-                "#lofi",
-                "#chill",
-                "#dark",
-                "#emotional",
-                "#melodic"]
+    hashtags = mine["hashtags"].split()
     for p in producer.replace(",", " ").split():
         p = p.strip()
         if p:
@@ -99,7 +79,7 @@ def generate_description(
         if clean:
             hashtags.append(f"#{clean}")
 
-    lines.append(" ".join(hashtags))
+    lines.append(" ".join(dict.fromkeys(hashtags)))
 
     return "\n".join(lines)
 
@@ -138,16 +118,13 @@ def format_youtube_title(title: str, producer: str, bpm: str,
     tag_part = f"{tag_part} " if tag_part else ""
 
     producers = [clean(p) for p in clean_producer(producer).split(",") if clean(p)]
-    if not producers:
-        prod_part = ""
-    elif len(producers) == 1:
-        prod_part = producers[0]
-    else:
-        prod_part = ", ".join(producers[:-1]) + " and " + producers[-1]
+    credit = ""
+    if producers:
+        credit = ", prod " + " and ".join(filter(None, [", ".join(producers[:-1]), producers[-1]]))
 
     candidates = [
-        f'[Free] {tag_part}type beat - "{title}" {bpm_num} bpm, prod {prod_part}',
-        f'[Free] type beat - "{title}" {bpm_num} bpm, prod {prod_part}',
+        f'[Free] {tag_part}type beat - "{title}" {bpm_num} bpm{credit}',
+        f'[Free] type beat - "{title}" {bpm_num} bpm{credit}',
         f'[Free] type beat - "{title}" {bpm_num} bpm',
     ]
     for cand in candidates:

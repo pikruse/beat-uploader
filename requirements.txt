@@ -6,6 +6,5 @@ imageio-ffmpeg
 click
 google-api-python-client
 google-auth-oauthlib
-python-dotenv
 playwright      # BeatStars upload (uses your installed Google Chrome)
 pedalboard      # time-stretching for the Ableton converter

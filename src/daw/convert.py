@@ -147,7 +147,7 @@ def _build(model, find, folder, templates, progress, should_stop):
         rep["automation"] += [(t["name"], a["target"], a["points"]) for a in t["automation"]]
     rep["rebuild"] = {k: v for k, v in rep["rebuild"].items() if v}
 
-    song = {"title": model["title"], "comment": "Converted from an Ableton Live set by Beat Uploader. See Conversion report.md.", "tempo": tempo,
+    song = {"title": model["title"], "comment": "Converted from an Ableton Live set by Runout. See Conversion report.md.", "tempo": tempo,
             "patterns": patterns, "channels": channels, "items": items, "inserts": inserts, "rows": [{"name": t["name"], "color": t["color"]} for t in strips]}
     return song, rep
 
@@ -163,7 +163,7 @@ def _report(model, song, rep):
     L += ["## Missing samples", ""] + ([f"- {k} ({', '.join(dict.fromkeys(v))})" for k, v in sorted(rep["missing"].items())] or ["None."]) + [""]
     L += ["## Devices, in signal order", "", "If a plugin comes up empty, load its file from `Plugin states` through FL's wrapper menu.", ""]
     if rep["absent"]:
-        L += [f"Not installed on this Mac: {', '.join(rep['absent'])}. FL keeps their place, and reopening this project after installing them brings the settings back.", ""]
+        L += [f"Not installed on this computer: {', '.join(rep['absent'])}. FL keeps their place, and reopening this project after installing them brings the settings back.", ""]
     if rep["guessed"]:
         L += [f"No FL project showed how FL stores these, so check them first: {', '.join(rep['guessed'])}.", ""]
     L += ["| Track | Where | Device | Result | On |", "|---|---|---|---|---|"] + [f"| {a} | {b} | {c} | {d} | {'yes' if on else 'no'} |" for a, b, c, d, on in rep["chain"]] + [""]

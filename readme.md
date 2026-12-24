@@ -1,46 +1,78 @@
-# yt-upload
+# Runout
 
-Render an audio-reactive visualizer for a beat and upload it to YouTube.
+What happens after the beat is made:
 
-The video follows the song: light and calm in intros and breakdowns, then the
-sphere cracks open on a dark background when the drop hits. Details under
-[The video](#the-video).
+- **Beats:** renders a video that moves with the beat, and uploads or schedules it to YouTube and BeatStars.
+- **Reels:** schedules vertical videos to Instagram, TikTok and YouTube Shorts through Buffer.
+- **Ableton ↔ FL:** turns an Ableton Live project into an FL Studio one, or the other way around.
 
-## Setup
+It runs on your own computer and opens as a page in your browser.
 
-```bash
-pip install -r requirements.txt
-```
+## Install
 
-YouTube upload (first run only): create OAuth credentials in Google Cloud
-Console (YouTube Data API v3, Desktop app), save the JSON as
-`auth/client_secret.json`, then run once — a browser consent window opens and
-the token is cached to `auth/token.json`.
+Get the file for your computer from the [latest release](https://github.com/pikruse/beat-uploader/releases/latest).
+Runout isn't signed with a paid Apple or Microsoft certificate, so both systems warn you the first time.
 
-Optional `.env` for the video description: `CONTACT_EMAIL`, `TIKTOK`, `INSTAGRAM`.
+| Computer | File | Needs |
+|---|---|---|
+| Mac with an M-series chip | `Runout-apple-silicon.pkg` | macOS 13.5 or newer |
+| Mac with an Intel chip | `Runout-intel.pkg` | macOS 13.5 or newer |
+| Windows | `Runout-Setup.exe` | Windows 10 or 11, 64-bit |
 
-## GUI
+**On a Mac:**
+1. Double-click the `.pkg`. macOS says it can't check it for malware. Click **Done**, not Move to Trash.
+2. Open **System Settings → Privacy & Security**, scroll down to the message about Runout, and click **Open Anyway**.
+3. Enter your password and follow the installer. Runout is now in Applications, and opens without the warning.
 
-```bash
-python gui.py
-```
+**On Windows:**
+1. If the browser holds the download back, choose **Keep**.
+2. Double-click it. When "Windows protected your PC" shows, click **More info**, then **Run anyway**.
+3. Follow the installer. Runout is now in the Start menu.
 
-…or double-click **Beat Uploader.app** in Finder (you can drag it to the
-Dock). If macOS asks for permission to access the Desktop folder the first
-time, click Allow — the project lives on the Desktop, which is a protected
-location. If the app ever fails silently, check
-`~/Library/Logs/BeatUploader.log`, or use **Beat Uploader.command**, which
-launches through Terminal and always has file access.
+To update, install the newer version over the old one. Your settings and logins stay.
 
-Either way a local page opens (http://127.0.0.1:8765). Drop beats anywhere on
-it, then fill in each one's name / BPM / producers, **BeatStars link** and
+## Set up
+
+Everything is under **Settings** at the top of the page. The converter and video rendering need no setup.
+
+### YouTube
+
+Uploads go through a Google Cloud project of your own:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com), make a project and turn on **YouTube Data API v3**.
+2. Under **Google Auth Platform**, set up the consent screen and add your own Google account as a test user.
+3. Under **Clients**, create one of the type **Desktop app** and download its JSON file.
+4. In Runout, open **Settings → YouTube → Choose client file** and pick that file.
+
+The first upload opens a Google sign-in. While your Google project is in testing, Google asks again every 7 days.
+Until YouTube is set up, beats are rendered and kept on your computer.
+
+### Buffer
+
+1. In Buffer, connect Instagram (a business or creator account), TikTok and YouTube.
+2. [Create an API key](https://publish.buffer.com/settings/api) and paste it into **Settings → Buffer**.
+
+### BeatStars
+
+In the Beats tab, click **Connect BeatStars** and log in. Needs Google Chrome.
+
+### Coming from Beat Uploader
+
+Runout is the new name of Beat Uploader. The first time it opens, it brings over your logins, settings, waiting
+reels and learned plugins. Quit Beat Uploader first. If something didn't come over, double-click `Runout.command`
+in the old project folder once. The old `.env` isn't read anymore, so change things in Settings.
+
+## Beats
+
+Drop beats anywhere on the page, then fill in each one's name / BPM / producers, **BeatStars link** and
 optional **publish time**. The column on the right holds what every beat
 shares: schedule, tags, visibility, BeatStars, colors, and "Delete the video
-file after upload" (on by default).
+file after upload" (on by default). Videos are saved in `Movies/Runout`
+(`Videos\Runout` on Windows).
 
 The page looks like the videos. The frame at the top is calm while nothing is
 running; once a beat renders it shows that beat's name, colors and waveform
-filling up. Light or dark follows the Mac's appearance setting.
+filling up. Light or dark follows your computer's setting.
 
 - **BeatStars upload:** with "Publish beats that have no link yet" on (default), each beat
   without a link is published to BeatStars after it renders — mp3 master,
@@ -54,7 +86,8 @@ filling up. Light or dark follows the Mac's appearance setting.
   (or `python beatstars_uploader.py --login`). BeatStars needs 320 kbps mp3s;
   lower-bitrate files are converted automatically.
 - **Per-beat tags, title, co-prods:** each beat has its own Tags box (starts
-  as the shared tags and follows them until you edit it) and an editable
+  as the shared tags and follows them until you edit it; the shared tags
+  start empty every time you open the page) and an editable
   **YT title** line (auto-generated until you type in it; *Use shared* / *Write it for me* undo an edit).
   Co-producers go in *Producers*, comma-separated —
   `pk, frankii` becomes "prod pk and frankii".
@@ -67,36 +100,26 @@ filling up. Light or dark follows the Mac's appearance setting.
   asks once for read-only YouTube access so the app can see your schedule. Scheduled beats upload as private and YouTube
   publishes them at that time.
 - **Set and forget:** after Start you can close the tab. Beats keep
-  processing (the Mac is kept awake, a notification fires per beat) and the
+  processing (the computer is kept awake, a notification fires per beat) and the
   app quits itself once the queue is empty. Reopen the page any time to see
   progress — the queue is shown again.
 - **Retry:** a failed beat gets a *Retry* button; if its render had finished, only
   the upload is redone.
-- **Quitting:** *Quit* on the page or Quit from the Dock both stop the
-  server cleanly (and ask first if beats are still processing).
+- **Quitting:** *Quit* on the page, or from the Dock on a Mac. Both ask first if
+  beats are still processing.
 
 Files named `<name> <bpm> <producer>` (e.g. `NightDrive 140 prod pk.mp3`,
 underscores/hyphens fine, a "prod" prefix is stripped) are parsed
 automatically into the per-beat fields, with the final YouTube title shown
 under each beat. Missing bpm falls back to auto-detection;
-missing producer defaults to "pk".
-
-The .app is built from `launcher.applescript` (rebuild steps are at the top
-of that file).
+a missing producer becomes the name in Settings.
 
 ## Reels (Instagram · TikTok · YouTube Shorts via Buffer)
 
 Click **Reels** at the top of the page. Drop finished vertical videos
 (mp4 / mov / m4v / webm); each one is uploaded to Buffer once and scheduled
-on every channel you picked. Buffer publishes them, so the Mac doesn't need
-to stay on afterwards.
-
-Setup (once):
-1. Connect Instagram (business/creator account), TikTok and YouTube in Buffer.
-2. Create an API key at https://publish.buffer.com/settings/api and add it
-   to `.env`: `BUFFER_API_KEY=...` (and `BUFFER_ORG_ID=...` only if you have
-   several Buffer organizations).
-3. Check it: `python buffer_uploader.py --channels` lists your channels.
+on every channel you picked. Buffer publishes them, so your computer
+doesn't need to stay on afterwards. [Set up Buffer](#buffer) first.
 
 - **Per reel:** caption (follows the default caption, `{name}` = reel name,
   until you edit it), Instagram mode, ManyChat keyword, publish time,
@@ -131,8 +154,8 @@ Setup (once):
     A note above the button says how many of these reels fit.
   - **Hold the rest** (default): reels that don't fit stay in the app as "waiting for
     Buffer slot" and are sent, earliest first, as soon as earlier posts go
-    out. Keep Beat Uploader running (it stays open on its own while
-    reels wait; if you quit, they resume next launch). If the Mac is asleep
+    out. Keep Runout running (it stays open on its own while
+    reels wait; if you quit, they resume next launch). If the computer is asleep
     past a reel's publish time, that reel posts a few minutes after it wakes.
   - **Send only what fits:** the rest stay in the list — press *Schedule*
     again later.
@@ -195,7 +218,7 @@ opened by Live: double-click it to unpack it, then drop the folder.
 - **Several sets in one folder:** pick one in its row, newest first. `Backup` is ignored.
 - **Plugins:** VST3 settings are copied exactly. *Learn my plugins* reads your own
   FL projects (read-only) to see how FL stores each plugin you use, and keeps that
-  in `~/Library/Application Support/Beat Uploader/plugins.json`. Plugins it hasn't
+  in Runout's data folder. Plugins it hasn't
   seen get a generic record. Ones that aren't installed are listed; install them
   and reopen the project, their settings are kept.
 - **Doesn't carry over:** Ableton's own devices, Max for Live, automation and
@@ -230,7 +253,28 @@ at +6 dB; louder tracks are capped and listed.
   (https://www.youtube.com/verify); without that the upload still succeeds and
   the log says so.
 
-## CLI
+## Run it from the code
+
+```bash
+pip install -r requirements.txt
+python gui.py
+```
+
+On a Mac you can also double-click `Runout.command`. It shares settings with the installed app. The BeatStars and
+Buffer helpers work on their own too: `python beatstars_uploader.py --help`, `python buffer_uploader.py --channels`.
+
+If something fails, look in the log: `~/Library/Logs/Runout.log`, or `%LOCALAPPDATA%\Runout\Runout.log` on Windows.
+
+### Make the installers
+
+`.github/workflows/build.yml` builds all three on GitHub, installs each one on a clean machine and uses the app it
+installed (`packaging/smoke.py`). It runs on every pull request. To release:
+
+1. Set `VERSION` in `src/app.py` and merge.
+2. Push a tag with the same number: `git tag v1.0.0 && git push origin v1.0.0`.
+3. The installers land in a draft release on GitHub. Check it, then press **Publish**.
+
+### Render from the command line
 
 ```bash
 python main.py --audio beat.mp3 --title "TimeTraveller" --tags "trap,dark" \
@@ -260,6 +304,9 @@ unless overridden with `--bpm` / `--key`.
 
 ## Layout
 
+- `src/app.py` — the name, version, settings and where files are kept; `src/system.py` — what differs
+  between macOS and Windows
+- `packaging/` — the app bundle, the installers and the check that runs on them
 - `src/pipeline.py` — analyze → render → upload, shared by CLI and GUI
 - `src/audio.py` — librosa analysis (BPM, key, spectrum, kicks, drops)
 - `gui.py` — local web server and job queues; `ui/` — its page (`scene.js` draws

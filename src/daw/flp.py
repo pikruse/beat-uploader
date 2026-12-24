@@ -142,7 +142,7 @@ def write(song):
         if c.get("sample"):
             # Always a full path: FL looks a missing file up by name in the project's own folder or zip,
             # but it does not do that for a bare file name.
-            e.text(196, song["sample_root"].rstrip("/") + "/" + c["sample"])
+            e.text(196, song["sample_root"] + ("\\" if "\\" in song["sample_root"] else "/") + c["sample"])
 
     for i, p in enumerate(song["patterns"], 1):
         e.num(65, i)

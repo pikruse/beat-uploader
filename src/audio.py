@@ -1,13 +1,32 @@
 # src/audio.py
+import subprocess
+
 import librosa
 import numpy as np
+
+from src.system import QUIET
+
+RATE = 22050
+
+
+def _load(path):
+    """The song as mono samples. What librosa can't open (m4a on Windows) goes through the ffmpeg we ship."""
+    try:
+        return librosa.load(path, sr=RATE, mono=True)[0]
+    except Exception:
+        from src.render import _ffmpeg_exe
+        out = subprocess.run([_ffmpeg_exe(), "-loglevel", "error", "-i", f"file:{path}", "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
+                              "-f", "f32le", "-"], stdin=subprocess.DEVNULL, capture_output=True, **QUIET).stdout
+        if not out:
+            raise ValueError("this file has no audio the app can read")
+        return np.frombuffer(out, np.float32).copy()
 
 
 class AudioAnalyzer:
     def __init__(self, audio_path, fps, duration_limit=None):
         self.fps = fps
 
-        self.y, self.sr = librosa.load(audio_path, sr=22050, mono=True)
+        self.y, self.sr = _load(audio_path), RATE
         self.duration = librosa.get_duration(y=self.y, sr=self.sr)
         if duration_limit:
             self.duration = min(self.duration, duration_limit)

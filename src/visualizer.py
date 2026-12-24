@@ -227,8 +227,8 @@ class VisualizerRenderer:
         self.title_base = min(848, 860 - descent)
         self.title_masks = [self._text_mask(x, "Bold", int(size * self.intro_scale)) for x in self.lines]
 
-        self.credit = self._text_mask(f"prod. {self.meta['producer']}", "Medium",
-                                      self._fit(f"prod. {self.meta['producer']}", "Medium", 46, 1000, 26))
+        credit = f"prod. {self.meta['producer']}" if self.meta["producer"] else ""
+        self.credit = self._text_mask(credit, "Medium", self._fit(credit, "Medium", 46, 1000, 26)) if credit else None
         facts = "   ".join(x for x in (self.meta.get("bpm"), self.meta.get("key")) if x)
         self.facts = self._text_mask(facts, "SemiBold", 46) if facts else None
         # Prompts are "headline\ndetail"
@@ -388,8 +388,9 @@ class VisualizerRenderer:
                 (max(1, round(mask.width * k)), max(1, round(mask.height * k))), Image.LANCZOS)
             self._stamp(img, m, MARGIN + ox * k, base - lead * (len(self.lines) - 1 - j) + oy * k, color)
 
-        m, ox, oy = self.credit
-        self._stamp(img, m, MARGIN + ox, 912 + oy, color, 0.82)
+        if self.credit:
+            m, ox, oy = self.credit
+            self._stamp(img, m, MARGIN + ox, 912 + oy, color, 0.82)
         if self.facts:
             m, ox, oy = self.facts
             self._stamp(img, m, WIDTH - MARGIN - m.width, 912 + oy, color, 0.82)

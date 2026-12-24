@@ -50,7 +50,7 @@ main {
 
 /* ── The frame: composed like the videos ── */
 #frame {
-  position: relative; overflow: hidden; border-radius: 4px; cursor: pointer;
+  position: relative; overflow: hidden; border-radius: 4px; cursor: pointer; container-type: inline-size;
   background: var(--f-bg); color: var(--f-ink); height: 208px; transition: color .3s;
 }
 #frame.tall { height: min(calc(100vh - 176px), 56vw); min-height: 380px; }
@@ -61,7 +61,7 @@ main {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-bottom: .06em;
 }
 #headline.long { font-size: 34px; } #headline.longer { font-size: 26px; }
-.tall #headline { font-size: clamp(48px, 7.4vw, 104px); line-height: 1.05; }
+.tall #headline { font-size: min(calc((100cqw - 56px) * .115), 104px); line-height: 1.05; }      /* the longest one, Swap DAWs, just fits */
 .credit { display: flex; justify-content: space-between; gap: 20px; font-size: 16px; margin-top: 2px; }
 .tall .credit { font-size: 18px; margin-top: 8px; }
 #facts { font-weight: 600; }
@@ -196,6 +196,18 @@ h4.name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: now
 #log { margin: 10px 0 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font: 12px/1.6 ui-monospace, "SF Mono", monospace; }
 
+/* ── Settings ── */
+body:not(.noYouTube) .noYt, .noYouTube .yt { display: none !important; }
+.noYouTube #beatsMode section.yt + section:not(.yt):nth-child(2) { border-top: 0; padding-top: 0; }
+dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 24px 28px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); color: var(--ink); }
+dialog::backdrop { background: color-mix(in srgb, #140a08 55%, transparent); }
+dialog h2 { font-size: 24px; margin-bottom: 14px; }
+dialog section { display: grid; gap: 12px; padding: 16px 0 18px; border-top: 1px solid var(--rule); }
+dialog a { color: inherit; }
+.foot { position: sticky; bottom: -24px; margin-bottom: -24px; display: flex; align-items: center; gap: 12px; background: var(--bg); border-top: 1px solid var(--rule); padding: 18px 0 24px; }
+.foot small { margin-right: auto; }
+.foot .primary { width: auto; padding: 9px 26px; font-size: 16px; }
+
 .closed { display: grid; place-content: center; min-height: 90vh; text-align: center; gap: 6px; }
 .closed h2 { font-size: 40px; }
 
@@ -207,6 +219,6 @@ h4.name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: now
 @media (max-width: 620px) {
   .top { gap: 18px; }
   .rowTop { flex-wrap: wrap; } .rowTop .name { flex-basis: 70%; } .status { max-width: 100%; text-align: left; }
-  #headline { font-size: 32px; max-width: 80%; } .tall #headline { font-size: 52px; }
+  #headline { font-size: 32px; max-width: 80%; } .tall #headline { font-size: calc((100cqw - 56px) * .139); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

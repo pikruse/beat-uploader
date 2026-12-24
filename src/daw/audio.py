@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from src.render import _ffmpeg_exe
+from src.system import QUIET
 
 from . import als
 
@@ -22,7 +23,7 @@ COMPLEX_PRO = 6               # the only mode that keeps formants in place
 
 def _run(*args, data=None):
     p = subprocess.run([_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
-                       input=data, stdin=subprocess.DEVNULL if data is None else None, capture_output=True)
+                       input=data, stdin=subprocess.DEVNULL if data is None else None, capture_output=True, **QUIET)
     if p.returncode:
         raise RuntimeError("ffmpeg: " + p.stderr.decode(errors="replace").strip()[-300:])
     return p.stdout
@@ -32,7 +33,7 @@ def _run(*args, data=None):
 def _probe(path):
     """(sample rate, channels), read from ffmpeg's own banner: the bundled build has no ffprobe."""
     out = subprocess.run([_ffmpeg_exe(), "-hide_banner", "-i", f"file:{path}"], stdin=subprocess.DEVNULL,
-                         capture_output=True, text=True, errors="replace").stderr
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", **QUIET).stderr
     m = re.search(r"Audio: .*?(\d+) Hz, ([^,\n]+)", out)
     if not m:
         raise RuntimeError(f"{Path(path).name} has no readable audio")
