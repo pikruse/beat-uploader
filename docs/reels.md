@@ -1,6 +1,6 @@
 # Reels
 
-You need a [Buffer key](accounts.md#buffer) first.
+[Connect Buffer](accounts.md#buffer) first.
 
 1. Drop finished vertical videos: mp4, mov, m4v or webm, up to 1 GB each.
 2. Write a caption for all of them, and change single ones where you like. `{name}` becomes the reel's name.

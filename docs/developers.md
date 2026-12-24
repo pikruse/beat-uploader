@@ -39,14 +39,14 @@ python beatstars_uploader.py --login                                            
 Bugs in a beta? Fix them and make `1.1.0-beta.2`. When a beta holds up, release the same code as `1.1.0`.
 
 GitHub builds all three installers on every pull request. It installs each one on a clean machine and uses it: it clicks through a beat
-in the window, renders two videos, converts a project both ways and quits.
+in the window, renders two videos, converts a project both ways, checks that it reaches Buffer and quits.
 
-1. Set `VERSION` in `src/app.py` and merge.
-2. Push a tag with the same number: `git fetch && git tag v1.1.0-beta.1 origin/main && git push origin v1.1.0-beta.1`.
-3. The installers land in a draft, which only you can see. Open [Releases](https://github.com/pikruse/runout/releases), click the pencil
+1. Set `VERSION` in `src/app.py`, and the same version in the three download links in `readme.md`. The build fails if they differ. The links
+   name a version because GitHub's `releases/latest` links skip pre-releases.
+2. Merge when you're ready to do the next steps too. The links only work once the release is published.
+3. Push a tag with the same number: `git fetch && git tag v1.1.0-beta.1 origin/main && git push origin v1.1.0-beta.1`.
+4. The installers land in a draft, which only you can see. Open [Releases](https://github.com/pikruse/runout/releases), click the pencil
    on the draft, then **Publish release**.
-4. Put the new version in the three download links in `readme.md`. They name a version because GitHub's `releases/latest` links skip
-   pre-releases.
 
 ## How rendering works
 

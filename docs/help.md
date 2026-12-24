@@ -16,6 +16,13 @@
 - **An upload fails:** BeatStars may have changed its site. There's a screenshot next to the log. Please
   [report it](https://github.com/pikruse/runout/issues).
 
+## Buffer
+
+- **"CERTIFICATE_VERIFY_FAILED":** that was a bug in Runout for Mac. [Update](install.md#update) to 1.1.0-beta.2 or newer.
+- **"Buffer doesn't accept this API key":** copy the whole key again, or
+  [create a new one](https://publish.buffer.com/settings/api). A key that worked before stays saved until a new one works.
+- **"Couldn't reach Buffer":** check your internet connection, then click **Refresh from Buffer** in the **Reels** tab.
+
 ## Everything else
 
 - **The window doesn't open:** look at the end of the log, listed below.

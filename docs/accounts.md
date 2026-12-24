@@ -6,6 +6,8 @@ Rendering videos and converting projects work without any account. Connect only 
 - [BeatStars](#beatstars), to publish beats there too
 - [Buffer](#buffer), to schedule reels
 
+The top of the window shows all three. A green check means you're connected. If there's a button instead, click it to connect.
+
 ## YouTube
 
 YouTube only lets an app upload through a Google Cloud project. You make your own, once. It's free and takes about 10 minutes.
@@ -34,10 +36,10 @@ Runout comes back to the front when you're signed in.
 ## BeatStars
 
 1. Install [Google Chrome](https://www.google.com/chrome/) if you don't have it.
-2. In the **Beats** tab, click **Connect BeatStars**. A Chrome window opens.
+2. Click **Connect BeatStars** at the top of the window. A Chrome window opens.
 3. Log in there. The window closes by itself when you're connected.
 
-To use another account, click **Disconnect** first.
+To use another account, click **Disconnect** in the **Beats** tab first.
 
 BeatStars has no official way for apps to upload, so Runout works BeatStars Studio in Chrome for you, in the background. Their
 terms limit automated tools, so using this is your call. To leave it out, untick **Publish beats that have no link yet**.
@@ -46,4 +48,4 @@ terms limit automated tools, so using this is your call. To leave it out, untick
 
 1. Make a [Buffer](https://buffer.com) account and connect TikTok, YouTube, and Instagram (a business or creator account).
 2. [Create an API key](https://publish.buffer.com/settings/api).
-3. Paste it into **Settings → Buffer** and click **Save**.
+3. In Runout, click **Connect Buffer**, paste the key and click **Save**. Runout checks with Buffer that the key works.
