@@ -3,7 +3,7 @@
 
 Nothing is written next to the code, because an installed app can't change its own folder:
 
-    DATA      settings, logins, reels waiting for Buffer, plugins it learned from your FL projects
+    DATA      settings, logins, the page's last choices, reels waiting for Buffer, plugins it learned from your FL projects
     RENDERS   finished videos
     LOG       what the app printed
 """
@@ -23,6 +23,7 @@ LOG = (Path.home() / "Library/Logs" if system.MAC else DATA) / f"{NAME}.log"
 RENDERS = system.VIDEOS / NAME
 AUTH = DATA / "auth"                                # YouTube and BeatStars logins
 SETTINGS = DATA / "settings.json"
+PAGE = DATA / "page.json"                           # what was last chosen on the page: colors, captions, schedule...
 
 DEFAULTS = {
     "producer": "",                                 # the credit when a beat's file name has none
@@ -43,6 +44,17 @@ def settings():
 def save_settings(changes):
     new = {**settings(), **{k: str(v).strip() for k, v in changes.items() if k in DEFAULTS}}
     write_private(SETTINGS, json.dumps(new, indent=1))
+
+
+def page_choices():
+    try:
+        return json.loads(PAGE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_page_choices(changes):
+    write_private(PAGE, json.dumps({**page_choices(), **changes}))
 
 
 def write_private(path, text):
@@ -102,3 +114,4 @@ def move_in(log=print):
         except OSError as e:                        # e.g. macOS was told not to allow the old folder
             log(f"Couldn't bring everything over from Beat Uploader: {e}")
     DATA.mkdir(parents=True, exist_ok=True)
+    DATA.chmod(0o700)                               # logins are in here

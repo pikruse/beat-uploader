@@ -36,7 +36,8 @@ jobs:
         with: { python-version: "3.12" }
       - name: Get the libraries, in versions that run on older macOS too
         run: |
-          pip install --only-binary=:all: --platform "macosx_13_0_${{ matrix.wheels }}" \
+          pip wheel -q proxy_tools -w wheels              # the only one without a ready-made wheel
+          pip install --only-binary=:all: --find-links wheels --platform "macosx_13_0_${{ matrix.wheels }}" \
             --target "$(python -c 'import site; print(site.getsitepackages()[0])')" -r requirements.txt
           pip install "pyinstaller==6.*"
       - name: Build
@@ -45,10 +46,12 @@ jobs:
           bash packaging/mac/build.sh
       - name: Check that nothing inside needs a newer macOS
         run: |
-          find dist/Runout.app -type f \( -name '*.so' -o -name '*.dylib' -o -name runout -o -name node -o -name 'ffmpeg*' \) -print0 \
+          find dist/Runout.app -type f \( -name '*.so' -o -name '*.dylib' -o -path '*/MacOS/*' -o -name node -o -name 'ffmpeg*' \) -print0 \
             | xargs -0 -n1 sh -c 'echo "$(otool -l "$0" | awk "/LC_BUILD_VERSION/{b=1} b&&/minos/{print \$2; exit} /LC_VERSION_MIN_MACOSX/{m=1} m&&/version/{print \$2; exit}") $0"' \
             | sort -V | tail -4 | tee /tmp/newest
           python -c "import os,sys; v=open('/tmp/newest').read().split('\n')[-2].split()[0]; sys.exit(tuple(map(int,v.split('.')[:2])) > tuple(map(int,os.environ['MIN_MACOS'].split('.'))) and f'needs macOS {v}')"
+      - name: Click through a beat in the window
+        run: python packaging/window_check.py
       - name: Install it
         run: |
           rm -rf dist/Runout.app dist/runout build
@@ -57,13 +60,12 @@ jobs:
       - name: Use it
         run: |
           open /Applications/Runout.app
-          sleep 5
-          python packaging/smoke.py --save-to "$HOME/Downloads"
-          sleep 8; ! pgrep -fl "Runout.app"
+          python packaging/smoke.py --app /Applications/Runout.app/Contents/MacOS/runout --save-to "$HOME/Downloads"
+          sleep 5; ! pgrep -fl "Runout.app"
       - name: Quit it from the Dock
         run: |
           open /Applications/Runout.app
-          sleep 15; curl -sf http://127.0.0.1:8765/api/busy
+          sleep 15; curl -sf -m 5 http://127.0.0.1:8765/api/busy
           perl -e "alarm 60; exec @ARGV" osascript -e "tell application \"Runout\" to quit"
           sleep 5; ! pgrep -fl "Runout.app"
       - if: always()
@@ -92,6 +94,8 @@ jobs:
           $version = python -c "from src.app import VERSION; print(VERSION)"
           & $iscc /Qp "/DVersion=$version" packaging\windows\runout.iss
           if ($LASTEXITCODE) { exit 1 }
+      - name: Click through a beat in the window
+        run: python packaging/window_check.py
       - name: Install it
         shell: pwsh
         run: |
@@ -102,12 +106,13 @@ jobs:
         shell: pwsh
         run: |
           Start-Process "$env:LOCALAPPDATA\Programs\Runout\runout.exe"
-          python packaging/smoke.py
+          python packaging/smoke.py --app "$env:LOCALAPPDATA\Programs\Runout\runout.exe"
+          if ($LASTEXITCODE) { exit 1 }
       - name: Remove it
         shell: pwsh
         run: |
           Start-Process -Wait "$env:LOCALAPPDATA\Programs\Runout\unins000.exe" -ArgumentList "/VERYSILENT"
-          Start-Sleep 5
+          Start-Sleep 20                          # it hands over to a copy of itself and returns early
           if (Test-Path "$env:LOCALAPPDATA\Programs\Runout\runout.exe") { throw "still there" }
       - if: always()
         run: tail -n 60 "$LOCALAPPDATA/Runout/Runout.log" || true

@@ -1,27 +1,21 @@
 # gui.py
-"""Local web GUI for the beat upload pipeline.
+"""Runout: the window's page, and the queues that do the work behind it.
 
-Usage:
-    python gui.py                 # opens http://127.0.0.1:8765 in your browser
-    python gui.py --no-browser    # just serve (open the URL yourself)
+    python gui.py                 # opens the window
+    python gui.py --no-window     # only the server (for tests)
 
-Drag & drop beats onto the page, give each its title / BeatStars link /
-publish time, hit Start. Beats are processed one at a time: render → YouTube
-upload (optionally scheduled), then the local render is deleted.
+The page is HTML and talks to a small server in this file. The server only answers to this
+computer, and lives as long as the window.
 
-Reels mode: drop finished vertical videos; each is uploaded to Buffer once
-and scheduled as an Instagram Reel (normal or trial), a TikTok and a YouTube
-Short (see buffer_uploader.py). Reels have their own queue, so they never
-wait behind a beat render.
+Beats: each is rendered, uploaded to BeatStars and YouTube (optionally scheduled), and the local
+video is deleted. One at a time, because rendering uses every core.
 
-Convert mode: drop an Ableton Live project and get an FL Studio project back,
-or the other way around (see src/daw/convert.py). Also has its own queue.
+Reels: each finished vertical video is uploaded to Buffer once and scheduled as an Instagram Reel
+(normal or trial), a TikTok and a YouTube Short (see buffer_uploader.py). They have their own
+queue, so they never wait behind a render.
 
-Background mode: once beats are queued you can close the tab. Processing
-continues (the computer is kept awake, a notification fires per beat), and the
-app quits itself when the queue is empty and no page is open.
-
-Stdlib only — no extra GUI dependencies. The server binds to localhost.
+Projects: an Ableton Live project becomes an FL Studio one, or the other way around (see
+src/daw/convert.py). Also its own queue.
 """
 
 import argparse
@@ -36,18 +30,17 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import urlparse, parse_qs
+from urllib.request import Request, urlopen
 
 from src import app, system
 from src.config import COLOR_SCHEMES, FONT_DIR, pick_random_scheme
 from src.palette import build_palette, ints
 
 PORT = 8765
-PAGE_GONE_GRACE = 10        # s after the last tab closes before auto-quit (if idle)
-NO_PAGE_TIMEOUT = 15 * 60   # s without any page polling (crashed browser) before auto-quit
 WORKER_JOIN_TIMEOUT = 20    # s to let a cancelled render/upload clean up on quit
 
 # Created in main(), not at import: render workers use the "spawn" start
@@ -62,10 +55,10 @@ _reel_queue = queue.Queue()       # reels (Buffer upload + posts)
 _project_queue = queue.Queue()    # Ableton and FL projects to convert (seconds each)
 _job_ids = itertools.count(1)
 _stop = threading.Event()
-_instance = uuid.uuid4().hex[:8]   # lets an open page notice an app restart
-_last_seen = time.monotonic()      # monotonic: doesn't jump across laptop sleep
-_closed_at = None
+_ready = threading.Event()         # the window shows the page
 _server = None
+_workers = []                      # [(thread, seconds to wait for it when quitting)]
+_window = None                     # src/window.py, once the window is open
 
 
 # ── State helpers ────────────────────────────────────────────
@@ -612,6 +605,20 @@ def _save_settings(body):
     return _settings()
 
 
+def _save_page(body, old):
+    try:
+        new = {k: v for k, v in json.loads(body).items() if k in ("opts", "channels", "mode", "reel-opts", "project-opts")}
+    except (ValueError, AttributeError):
+        _bad("couldn't read those choices")
+    if not old:
+        app.save_page_choices(new)
+    elif new and not app.page_choices():               # from the browser: only if nothing was chosen here yet
+        app.save_page_choices(new)
+        if _window:
+            _window.reload()
+    return {"ok": True}
+
+
 def _save_youtube_client(body):
     """The OAuth client file from Google Cloud. A different one needs a new sign-in."""
     try:
@@ -661,29 +668,33 @@ def _buffer_channels(refresh=False):
 
 # ── Shutdown ─────────────────────────────────────────────────
 
-def _request_shutdown(reason):
-    """Stop the worker (cancels any render/upload) and the HTTP server."""
-    if _stop.is_set():
-        return
-    _log(f"Shutting down: {reason}")
-    _stop.set()
-    # shutdown() blocks until serve_forever returns → never call it on the
-    # serving thread itself.
-    threading.Thread(target=_server.shutdown, daemon=True).start()
+_stopping = threading.Lock()
 
 
-def _watchdog():
-    """Quit on our own once nothing is queued and no page is open."""
-    while not _stop.wait(2):
-        if _busy_count():
-            continue
-        now = time.monotonic()
-        with _lock:
-            seen, closed = _last_seen, _closed_at
-        if closed is not None and seen <= closed and now - closed > PAGE_GONE_GRACE:
-            _request_shutdown("page closed and queue empty")
-        elif now - seen > NO_PAGE_TIMEOUT:
-            _request_shutdown("no page open for 15 min and queue empty")
+def _shut_down():
+    """End the server and the workers. A cancelled render or upload gets time to clean up after itself
+    (stop ffmpeg and the render pool, delete the partial video)."""
+    with _stopping:
+        if _stop.is_set():
+            return
+        _log("Shutting down")
+        _stop.set()
+        _server.shutdown()
+        for worker, patience in _workers:
+            worker.join(patience)
+        _save_reels()
+        _server.server_close()
+        shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
+        print(f"{app.NAME} stopped", flush=True)
+
+
+def _quit():
+    """Quit without asking, even if something is still going."""
+    if _window:
+        _window.hide()
+    _shut_down()
+    if _window:
+        _window.close()
 
 
 def _last_scheduled():
@@ -716,6 +727,18 @@ def _bad(msg):
     raise ValueError(msg)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows this setting would let a second Runout take over the port of the first
+    allow_reuse_address = not system.WINDOWS
+
+    def server_bind(self):
+        """HTTPServer also looks up this computer's name on the network here, which makes macOS ask the
+        user about "devices on local networks"."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # silence per-request stderr noise
         pass
@@ -745,21 +768,33 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send("not found", code=404)
 
+    def _from_here(self):
+        """Only pages this server made may talk to it. A website could otherwise point its own name at
+        this computer (DNS rebinding) and read or queue things."""
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        ours = {f"{name}:{self.server.server_port}" for name in ("127.0.0.1", "localhost")}
+        if host in ours and (not origin or urlparse(origin).netloc == host):
+            return True
+        self.close_connection = True
+        self._json({"error": "not allowed from another site"}, 403)
+
     def do_GET(self):
-        global _last_seen
+        if not self._from_here():
+            return
         path = urlparse(self.path).path
         if path == "/":
             self._send(_page())
+        elif path == "/old":
+            self._static("old.html")
         elif path.startswith("/ui/"):
             self._static(path[len("/ui/"):])
         elif path == "/api/jobs":
             with _lock:
-                _last_seen = time.monotonic()
                 snapshot = {
-                    "instance": _instance,
                     "jobs": {jid: {k: j.get(k) for k in _SNAPSHOT_KEYS[j["kind"]]}
                              for jid, j in _jobs.items()},
                     "log": list(_log_lines[-200:]),
+                    "window": _ready.is_set(),
                 }
             self._json(snapshot)
         elif path == "/api/last_scheduled":
@@ -774,27 +809,22 @@ class Handler(BaseHTTPRequestHandler):
                         "save_to": SAVE_FOLDER, "fl_projects": FL_PROJECTS})
         elif path == "/api/settings":
             self._json(_settings())
-        elif path == "/api/busy":           # used by the .app's quit handler
+        elif path == "/api/busy":
             self._send(str(_busy_count()), "text/plain")
         else:
             self._send("not found", code=404)
 
     def do_POST(self):
-        global _closed_at
+        if not self._from_here():
+            return
         parsed = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         size = int(self.headers.get("Content-Length", 0) or 0)
 
-        # Only this page may post here. Without this, any website open in the
-        # same browser could queue jobs that read and write local folders.
-        origin = self.headers.get("Origin")
-        if origin and urlparse(origin).netloc != self.headers.get("Host"):
-            self.close_connection = True
-            return self._json({"error": "not allowed from another site"}, 403)
-
         handle = {"/api/submit": self._handle_submit, "/api/submit_reel": self._handle_reel,
                   "/api/project/file": self._handle_project_file, "/api/submit_project": self._handle_project,
                   "/api/project/again": self._handle_project_again, "/api/open": self._handle_open,
+                  "/api/page": lambda q, size: _save_page(self._body(size), old="old" in q),
                   "/api/settings": lambda q, size: _save_settings(self._body(size)),
                   "/api/youtube_client": lambda q, size: _save_youtube_client(self._body(size))}.get(parsed.path)
         if handle:
@@ -810,10 +840,10 @@ class Handler(BaseHTTPRequestHandler):
         self.rfile.read(size)
         if parsed.path == "/api/quit":
             self._json({"ok": True})
-            _request_shutdown("quit from the page")
-        elif parsed.path == "/api/bye":     # sendBeacon from a closing tab
-            with _lock:
-                _closed_at = time.monotonic()
+            threading.Thread(target=_quit).start()      # not daemon: it outlives the server it stops
+        elif parsed.path == "/api/show":    # someone opened Runout a second time
+            if _window:
+                _window.show()
             self._json({"ok": True})
         elif parsed.path == "/api/retry":
             job_id = int(q.get("id", 0) or 0)
@@ -1142,6 +1172,7 @@ UI_FILES = {
     "scene.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
+    "old.html": "text/html; charset=utf-8",
 }
 
 
@@ -1159,15 +1190,16 @@ def _palettes():
 def _page():
     with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
         page = f.read()
-    here = {"mac": system.MAC, "windows": system.WINDOWS, "version": app.VERSION, "renders": system.tilde(app.RENDERS)}
-    return page.replace("__PALETTES__", json.dumps(_palettes())).replace("__HERE__", json.dumps(here))
+    here = {"mac": system.MAC, "windows": system.WINDOWS, "version": app.VERSION, "renders": system.tilde(app.RENDERS),
+            "saved": app.page_choices()}
+    return page.replace("__PALETTES__", json.dumps(_palettes())).replace("__HERE__", json.dumps(here).replace("<", "\\u003c"))
 
 
 def main():
-    global UPLOAD_DIR, _server
+    global UPLOAD_DIR, _server, _window
     ap = argparse.ArgumentParser(description=app.NAME)
     ap.add_argument("--port", type=int, default=PORT)
-    ap.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    ap.add_argument("--no-window", action="store_true", help="only run the server")
     args = ap.parse_args()
 
     for stream in (sys.stdout, sys.stderr):        # a Windows console can't print every character
@@ -1176,57 +1208,60 @@ def main():
     system.fix_webbrowser()
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        _server = Server(("127.0.0.1", args.port), Handler)
     except OSError:
-        # Port busy. If it's another instance of us, just open its page;
-        # otherwise fall back to a random free port.
-        import urllib.request
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{args.port}/api/busy", timeout=1)
-            print(f"Already running — opening http://127.0.0.1:{args.port}", flush=True)
-            if not args.no_browser:
-                system.open_url(f"http://127.0.0.1:{args.port}")
+        if _show_running(args.port):
             return
-        except Exception:
-            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
-    _server = server
-    port = server.server_address[1]
-    UPLOAD_DIR = tempfile.mkdtemp(prefix="runout-")
+        _server = Server(("127.0.0.1", 0), Handler)      # something else has that port
+    url = f"http://127.0.0.1:{_server.server_port}"
+    server = threading.Thread(target=_server.serve_forever, daemon=True)
+    server.start()
     app.move_in(log=_log)
+    if not args.no_window:
+        from src import window
+        if not window.available():
+            return
+        _window = window
+    UPLOAD_DIR = tempfile.mkdtemp(prefix="runout-")
     os.makedirs(REEL_STATE_DIR, exist_ok=True)
     _load_reels()
 
-    # Dock quit / `kill` / closing the Terminal window → same clean shutdown
-    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):      # Windows has no SIGHUP
-        signal.signal(sig, lambda signum, frame: _request_shutdown(signal.Signals(signum).name))
+    for work, patience in ((_worker, WORKER_JOIN_TIMEOUT), (_reel_worker, 5), (_project_worker, 5)):
+        _workers.append((threading.Thread(target=work, daemon=True), patience))
+        _workers[-1][0].start()
+    print(f"{app.NAME} {app.VERSION} at {url}", flush=True)
 
-    worker = threading.Thread(target=_worker, daemon=True)
-    worker.start()
-    reel_worker = threading.Thread(target=_reel_worker, daemon=True)
-    reel_worker.start()
-    project_worker = threading.Thread(target=_project_worker, daemon=True)
-    project_worker.start()
-    threading.Thread(target=_watchdog, daemon=True).start()
+    if _window:
+        _ask_browser_for_old_choices(url)
+        light, dark = build_palette(COLOR_SCHEMES["ember"])["bg"]
+        _window.run(url, "#%02x%02x%02x" % tuple(ints(dark if system.dark_mode() else light)), stop=_shut_down,
+                    busy=lambda: not _stop.is_set() and _busy_count(), ready=_ready.set)
+    else:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: threading.Thread(target=_shut_down).start())
+        while server.is_alive():
+            server.join(0.5)
+    _shut_down()
 
-    url = f"http://127.0.0.1:{port}"
-    print(f"{app.NAME} {app.VERSION}: {url}  (Ctrl-C or the page's quit link to stop)", flush=True)
-    if not args.no_browser:
-        threading.Timer(0.5, lambda: system.open_url(url)).start()
+
+def _show_running(port):
+    """Is Runout open already? Then bring its window to the front."""
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        _stop.set()
-    finally:
-        # Let a cancelled render/upload finish cleaning up (kills ffmpeg and
-        # the render pool, deletes the partial mp4) before the process exits.
-        worker.join(WORKER_JOIN_TIMEOUT)
-        reel_worker.join(5)
-        project_worker.join(5)
-        _save_reels()
-        server.server_close()
-        shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
-        print(f"{app.NAME} stopped", flush=True)
+        with urlopen(Request(f"http://127.0.0.1:{port}/api/show", method="POST"), timeout=3) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def _ask_browser_for_old_choices(url):
+    """Runout used to be a browser tab, and its page choices were kept by the browser. Someone who has
+    settings but no choices comes from there: open a small page once that hands them over."""
+    if app.PAGE.exists():
+        return
+    used_before = app.SETTINGS.exists() or app.AUTH.exists()
+    app.save_page_choices({})
+    if used_before and url.endswith(f":{PORT}"):          # browsers keep them per address
+        system.open_url(url + "/old")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@
     <button data-mode="projects">Ableton ↔ FL</button>
   </nav>
   <button id="openSettings" class="text">Settings</button>
-  <button id="quit" class="text">Quit</button>
 </header>
 
 <main>
@@ -232,6 +231,16 @@
       <button class="primary">Save</button>
     </div>
   </form>
+</dialog>
+
+<!-- ───────────── Closing while something is going ───────────── -->
+<dialog id="quitting" aria-labelledby="quitTitle">
+  <h2 id="quitTitle"></h2>
+  <p id="quitText"></p>
+  <div class="foot">
+    <button type="button" id="quitNow">Quit anyway</button>
+    <button type="button" id="quitNot" class="primary" autofocus>Keep working</button>
+  </div>
 </dialog>
 
 <script>const PALETTES = __PALETTES__, HERE = __HERE__;</script>

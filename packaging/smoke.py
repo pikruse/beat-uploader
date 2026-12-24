@@ -2,7 +2,7 @@
 """Use a running Runout the way a person would, and check what it makes.
 
     python packaging/smoke.py --start dist/runout/runout       # start this build, test it, quit it
-    python packaging/smoke.py                                  # test the one that's already open
+    python packaging/smoke.py --app "/Applications/Runout.app/Contents/MacOS/runout"      # test the installed app, already open
 
 Renders two beats (mp3 and m4a), converts a small FL project to Ableton and back, saves settings,
 and quits. It changes the settings of whoever runs it, so it's meant for the build machines.
@@ -110,16 +110,29 @@ def warp_clip(als):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--start", help="the program to start and test")
+    ap.add_argument("--start", help="the program to start, without its window, and test")
+    ap.add_argument("--app", help="the installed program that's open: check its window, and that opening it twice doesn't start two")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-video", action="store_true", help="only settings and projects, which takes seconds")
     ap.add_argument("--save-to", help="folder for the converted projects (default: a temporary one)")
     a = ap.parse_args()
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(errors="replace")
-    proc = subprocess.Popen([a.start, "--no-browser", "--port", str(a.port)]) if a.start else None
+    proc = subprocess.Popen([a.start, "--no-window", "--port", str(a.port)]) if a.start else None
     app = App(f"http://127.0.0.1:{a.port}")
     print(f"started in {app.wait_until_up():.1f} s")
+
+    if a.app:
+        while not json.loads(app.get("/api/jobs"))["window"]:
+            time.sleep(1)
+        assert subprocess.run([a.app], timeout=60).returncode == 0
+        app.wait_until_up(1)
+        print("window: open, and only once")
+    try:
+        urlopen(Request(app.url + "/api/settings", headers={"Host": "example.com"}), timeout=10)
+        sys.exit("another website could read the settings")
+    except HTTPError as e:
+        assert e.code == 403
 
     page = app.get("/")
     assert "<title>Runout</title>" in page and "__HERE__" not in page and "ember" in page
@@ -188,6 +201,12 @@ def main():
                 break
         else:
             sys.exit("it didn't quit")
+        for _ in range(30):
+            if sys.platform != "win32" or "runout.exe" not in subprocess.run(["tasklist"], capture_output=True, text=True).stdout:
+                break
+            time.sleep(1)
+        else:
+            sys.exit("its window is gone, but the program still runs")
     print("quit cleanly\nALL FINE")
 
 

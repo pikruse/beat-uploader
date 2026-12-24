@@ -20,6 +20,8 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html, dialog, textarea, #log { scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+html { background: var(--bg); }
 body {
   margin: 0; padding: 0 28px 28px; background: var(--bg); color: var(--ink);
   font: 400 14px/1.45 Oxanium, system-ui, sans-serif;
@@ -37,7 +39,7 @@ small { display: block; }
 h1 { font-size: 18px; font-weight: 700; }
 #modes { display: flex; gap: 20px; margin-right: auto; }
 #modes button {
-  background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 0;
+  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 0;
   font-size: 16px; font-weight: 500; color: var(--soft); cursor: pointer;
 }
 #modes button:hover { color: var(--ink); }
@@ -96,10 +98,14 @@ button.primary:focus-visible { outline: 0; box-shadow: inset 0 0 0 3px var(--lin
 button.primary:disabled { background: var(--rule); color: var(--soft); opacity: 1; }
 
 input:not([type=checkbox]):not([type=radio]), select, textarea {
-  display: block; width: 100%; min-width: 0; background: var(--field); border: 1px solid var(--edge);
+  display: block; width: 100%; min-width: 0; background-color: var(--field); border: 1px solid var(--edge);
   border-radius: 3px; padding: 0 9px; height: 36px;
 }
-select { text-overflow: ellipsis; }
+select {
+  text-overflow: ellipsis; appearance: none; padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--soft) 50%), linear-gradient(-45deg, transparent 50%, var(--soft) 50%);
+  background-size: 5px 5px; background-position: right 15px top 15px, right 10px top 15px; background-repeat: no-repeat;
+}
 textarea:not(#_) { resize: vertical; line-height: 1.45; height: auto; min-height: 60px; padding: 7px 9px; }
 input:hover, select:hover, textarea:hover { border-color: var(--soft); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: -1px; }
@@ -206,9 +212,12 @@ dialog section { display: grid; gap: 12px; padding: 16px 0 18px; border-top: 1px
 dialog a { color: inherit; }
 .foot { position: sticky; bottom: -24px; margin-bottom: -24px; display: flex; align-items: center; gap: 12px; background: var(--bg); border-top: 1px solid var(--rule); padding: 18px 0 24px; }
 .foot small { margin-right: auto; }
+#quitting { width: min(430px, calc(100vw - 32px)); padding-bottom: 0; }
+#quitting p { margin-bottom: 22px; }
+#quitting .foot { margin-bottom: 0; justify-content: flex-end; }
 .foot .primary { width: auto; padding: 9px 26px; font-size: 16px; }
 
-.closed { display: grid; place-content: center; min-height: 90vh; text-align: center; gap: 6px; }
+.closed { display: grid; place-content: center; min-height: 90vh; text-align: center; gap: 6px; }      /* old.html */
 .closed h2 { font-size: 40px; }
 
 @media (max-width: 940px) {

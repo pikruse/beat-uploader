@@ -5,12 +5,13 @@ AppId={{6E0B6C1C-6A0E-4B58-9C5B-2B7A7C0E3F51}
 AppName=Runout
 AppVersion={#Version}
 AppPublisher=prod_pk
-AppPublisherURL=https://github.com/pikruse/beat-uploader
+AppPublisherURL=https://github.com/pikruse/runout
 DefaultDirName={autopf}\Runout
 ; Just for this user, so nobody needs an administrator password
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 DisableDirPage=yes
+LicenseFile=..\..\LICENSE
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\icon.ico

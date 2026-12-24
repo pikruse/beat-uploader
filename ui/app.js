@@ -6,17 +6,10 @@ const h = (tag, props = {}, ...kids) => {
   return n;
 };
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) { return {}; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+const store = {                                        // kept by the app, in page.json
+  get: k => HERE.saved[k] || {},
+  set(k, v) { HERE.saved[k] = v; fetch('/api/page', { method: 'POST', body: JSON.stringify({ [k]: v }) }).catch(() => {}); },
 };
-// What people chose while the app was called Beat Uploader
-try {
-  for (const k of ['opts', 'channels', 'mode', 'reel-opts', 'project-opts']) {
-    const old = localStorage.getItem('beat-uploader-' + k);
-    if (old !== null && localStorage.getItem('runout-' + k) === null) localStorage.setItem('runout-' + k, old);
-  }
-} catch (e) {}
 const SHOW = HERE.mac ? 'Show in Finder' : HERE.windows ? 'Show in File Explorer' : 'Show in folder';
 let me = { producer: '', youtube: true, buffer: true };       // from Settings
 
@@ -35,9 +28,9 @@ const AUDIO_RE = /\.(mp3|wav|flac|aiff?|m4a|ogg)$/i;
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi)$/i;
 const URL_RE = /^https?:\/\/\S+$/i;
 const isActive = s => !(s === 'done' || s === 'cancelled' || /^error/.test(s));
-const canRetry = it => !!it.jobId && !it.orphan && (/^error/.test(it.status) || it.status === 'cancelled');
+const canRetry = it => !!it.jobId && (/^error/.test(it.status) || it.status === 'cancelled');
 const isWaiting = it => /^(waiting|queued|ready to schedule)/.test(it.status);
-const isWorking = it => it.jobId && !it.orphan && isActive(it.status) && !isWaiting(it);
+const isWorking = it => it.jobId && isActive(it.status) && !isWaiting(it);
 
 // ── Messages: the latest one sits next to the main button, all of them in Activity ──
 let serverLog = [];
@@ -82,7 +75,7 @@ function remember(key, ids, onChange) {
 // ═══════════════ Theme and frame ═══════════════
 const DEFAULT_SCHEME = 'ember';
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
-let scheme = store.get('runout-opts').scheme || '';       // '' = random
+let scheme = store.get('opts').scheme || '';       // '' = random
 if (!PALETTES[scheme]) scheme = '';
 let dragging = false;
 const rgb = c => `rgb(${c.join(' ')})`;
@@ -93,7 +86,7 @@ function buildSchemes() {
     const inp = h('input', { type: 'radio', name: 'scheme', value: key, checked: key === scheme, ariaLabel: name });
     inp.onchange = () => {
       scheme = key;
-      store.set('runout-opts', Object.assign(store.get('runout-opts'), { scheme }));
+      store.set('opts', Object.assign(store.get('opts'), { scheme }));
       updateFrame();
     };
     const lab = h('label', { title: name, className: key ? '' : 'any' }, inp, h('i'));
@@ -115,7 +108,7 @@ function onColor(c) {                                  // black or white text on
 function updateFrame() {
   const { list, noun, empty, hint } = MODES[mode];
   const now = list.find(isWorking), sent = list.filter(it => it.jobId);
-  const pending = list.filter(it => !it.jobId), queued = sent.filter(it => !it.orphan && isWaiting(it));
+  const pending = list.filter(it => !it.jobId), queued = sent.filter(isWaiting);
   const failed = sent.filter(canRetry), waiting = queued.filter(it => /^waiting/.test(it.status));
   let head, credit = '', facts = '', prompt = '';
   if (dragging) prompt = 'Let go to add';
@@ -152,7 +145,7 @@ function updateFrame() {
   $('browseFolder').hidden = mode !== 'projects';
   put('count', sent.length ? `${sent.filter(it => it.status === 'done').length} of ${list.length} done` : '');
   $('headline').className = head.length > 32 ? 'longer' : head.length > 19 ? 'long' : '';
-  $('clearDone').hidden = !sent.some(it => it.orphan || !isActive(it.status));
+  $('clearDone').hidden = !sent.some(it => !isActive(it.status));
   $('frameBars').hidden = !now;
   if (now) setBars($('frameBars'), now);
 
@@ -303,7 +296,7 @@ function syncList(ul, list, build) {
   const nodes = new Set(list.map(it => it.node));
   [...ul.children].forEach(n => { if (!nodes.has(n)) n.remove(); });
   list.forEach((it, i) => {
-    const key = [it.jobId, canRetry(it), it.orphan].join();
+    const key = [it.jobId, canRetry(it)].join();
     if (it.key !== key) {
       const n = build(it);
       if (it.node) it.node.replaceWith(n);
@@ -557,7 +550,7 @@ $('start').onclick = async () => {
         it.beatstars = it.beatstars || (bsUp ? '' : defLink);
       });
     }
-    if (pending.every(it => it.jobId)) say('All queued. You can close this tab, the app keeps working and quits when it\'s done');
+    if (pending.every(it => it.jobId)) say('All queued. You can minimize Runout, a notification tells you when each one is done');
   } finally {
     sending = false; render();
   }
@@ -587,7 +580,7 @@ const R_OPT_IDS = ['rcaption', 'rcta', 'rctaAll', 'rigMode', 'rtrialDelay', 'rsc
 let channelsLoaded = false;
 
 const activeChannels = () => Object.fromEntries(SERVICES.filter(s => chanSel[s].value).map(s => [s, chanSel[s].value]));
-const saveChannels = () => store.set('runout-channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
+const saveChannels = () => store.set('channels', Object.fromEntries(SERVICES.map(s => [s, chanSel[s].value])));
 SERVICES.forEach(s => chanSel[s].addEventListener('change', () => { saveChannels(); syncReels(); }));
 
 async function loadChannels(refresh) {
@@ -595,7 +588,7 @@ async function loadChannels(refresh) {
   let r;
   try { r = await (await fetch('/api/buffer/channels' + (refresh ? '?refresh=1' : ''))).json(); }
   catch (e) { r = { channels: [], error: e.message }; }
-  const saved = store.get('runout-channels');
+  const saved = store.get('channels');
   for (const s of SERVICES) {
     const sel = chanSel[s], mine = (r.channels || []).filter(c => c.service === s);
     sel.replaceChildren(new Option(mine.length ? 'Off' : r.error ? "Buffer isn't connected" : 'Not connected in Buffer', ''));
@@ -868,7 +861,7 @@ $('rstart').onclick = async () => {
       await send(it, '/api/submit_reel', params, renderReels,
         () => { it.igMode = effIg(it); it.channels = chans; it.draft = draft; it.trialDelay = delay; });
     }
-    if (toSend.every(it => it.jobId)) say(note || 'All queued. You can close this tab, uploads keep going');
+    if (toSend.every(it => it.jobId)) say(note || 'All queued. You can minimize Runout, uploads keep going');
   } finally {
     sending = false;
     renderReels();
@@ -1045,7 +1038,7 @@ function showSettings(s) {
   document.body.classList.toggle('noYouTube', !me.youtube);
   $('ytState').textContent = me.youtube ? 'Set up. Google asks you to sign in on the first upload. Choose another file to use a different Google project.'
     : 'Uploads need a client file from your own Google Cloud project, set up once.';
-  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/beat-uploader#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
+  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/runout#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
   $('ytPick').textContent = me.youtube ? 'Choose another file' : 'Choose client file';
   form.elements.buffer_key.placeholder = me.buffer ? 'Saved. Paste a new one to replace it' : '';
   syncBeats();
@@ -1085,7 +1078,7 @@ function setMode(m) {
   document.querySelectorAll('#modes button').forEach(b => {
     if (b.dataset.mode === m) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
-  try { localStorage.setItem('runout-mode', m); } catch (e) {}
+  if (HERE.saved.mode !== m) store.set('mode', m);
   if (m === 'reels' && !channelsLoaded) loadChannels(false);
   if (m === 'projects' && !infoLoaded) loadInfo();
   updateFrame();
@@ -1139,53 +1132,27 @@ $('clearDone').onclick = async () => {
   await fetch('/api/clear', { method: 'POST' }).catch(() => {});
   for (const list of [items, reels, projects])
     for (let i = list.length - 1; i >= 0; i--)
-      if (list[i].jobId && (list[i].orphan || !isActive(list[i].status))) list.splice(i, 1);
+      if (list[i].jobId && !isActive(list[i].status)) list.splice(i, 1);
   render(); renderReels(); renderProjects();
 };
 
-let pollTimer = null;
-$('quit').onclick = async () => {
-  const n = items.concat(reels, projects).filter(it => it.jobId && !it.orphan && isActive(it.status)).length;
-  if (n && !confirm(`${n === 1 ? '1 job is' : n + ' jobs are'} still going. Quitting stops ${n > 1 ? 'them' : 'it'}. Quit anyway?`)) return;
-  clearInterval(pollTimer);
-  await fetch('/api/quit', { method: 'POST' }).catch(() => {});
-  document.body.replaceChildren(h('div', { className: 'closed' }, h('h2', { textContent: 'Closed' }), h('p', { textContent: 'You can close this tab.' })));
-};
-// Tell the server this tab is gone, so it can quit once the queue is empty
-addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch (e) {} });
+// The app calls this when the window is closed while something is still going
+function askToQuit() {
+  const going = items.concat(reels, projects).filter(it => it.jobId && isActive(it.status)), held = going.filter(it => reels.includes(it)).length;
+  $('quitTitle').textContent = `Still working on ${plural(going.length, 'thing')}`;
+  $('quitText').textContent = [going.length > held ? "Beats and projects that aren't done are cancelled." : '', held ? 'Reels continue the next time you open Runout.' : ''].join(' ').trim();
+  if (!$('quitting').open) $('quitting').showModal();
+}
+$('quitNot').onclick = () => $('quitting').close();
+$('quitNow').onclick = () => post('/api/quit', {});
 
-let serverLost = false, instance = null;
 async function poll() {
-  let data;
-  try {
-    data = await (await fetch('/api/jobs')).json();
-  } catch (e) {
-    if (!serverLost) { serverLost = true; say('Runout stopped running. Open it again, then reload this page', true); }
-    return;
-  }
-  if (serverLost) { serverLost = false; say('Connected again'); }
-
+  const data = await (await fetch('/api/jobs')).json();
   const kinds = { beat: [items, itemFromServer, render], reel: [reels, reelFromServer, renderReels], project: [projects, projectFromServer, renderProjects] };
   const changed = new Set();
-  if (instance !== data.instance) {
-    if (instance !== null) {
-      // The app restarted: its job ids now mean something else.
-      for (const list of [items, reels, projects])
-        for (let i = list.length - 1; i >= 0; i--) {
-          const it = list[i];
-          if (!it.jobId || it.orphan) continue;
-          if (it.status === 'done') it.orphan = true;
-          else if (it.file) { it.jobId = null; it.status = 'ready'; }
-          else list.splice(i, 1);
-        }
-      say('The app restarted. Anything unfinished is ready to send again');
-      [render, renderReels, renderProjects].forEach(r => changed.add(r));
-    }
-    instance = data.instance;
-  }
   for (const [id, j] of Object.entries(data.jobs)) {
     const jid = +id, [list, fromServer, redraw] = kinds[j.kind];
-    let it = list.find(x => x.jobId === jid && !x.orphan);
+    let it = list.find(x => x.jobId === jid);
     if (!it) { it = fromServer(jid, j); list.push(it); }   // e.g. after a reload
     else if (j.status === it.status && j.url === it.url) continue;
     if (j.status === 'done' && it.status !== 'done') Scene.hit();
@@ -1200,15 +1167,15 @@ async function poll() {
 }
 
 // ── Start ──
-remember('runout-opts', OPT_IDS, syncBeats);
+remember('opts', OPT_IDS, syncBeats);
 $('tags').addEventListener('input', syncBeats);
-remember('runout-reel-opts', R_OPT_IDS, syncReels);
-remember('runout-project-opts', P_OPT_IDS, syncProjects);
+remember('reel-opts', R_OPT_IDS, syncReels);
+remember('project-opts', P_OPT_IDS, syncProjects);
 buildSchemes();
 Scene.init($('scene'));
-setMode((() => { try { const m = localStorage.getItem('runout-mode'); return MODES[m] ? m : 'beats'; } catch (e) { return 'beats'; } })());
+setMode(MODES[HERE.saved.mode] ? HERE.saved.mode : 'beats');
 syncBeats(); syncReels(); loadSettings();
 // Slots free up as posts go out: refresh the readout every few minutes
 setInterval(() => { if (mode === 'reels' && channelsLoaded) loadCapacity(); }, 3 * 60 * 1000);
 poll();
-pollTimer = setInterval(poll, 1000);
+setInterval(() => poll().catch(() => {}), 1000);

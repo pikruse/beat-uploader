@@ -46,6 +46,20 @@ def tilde(path):
     return "~" + path[len(home):] if not WINDOWS and path.startswith(home + os.sep) else path
 
 
+def dark_mode():
+    """Is the system in dark mode? For the window's color in the moment before the page is there."""
+    try:
+        if MAC:
+            return subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True).stdout.strip() == "Dark"
+        if WINDOWS:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        pass
+    return False
+
+
 # ── Opening things ───────────────────────────────────────────
 
 def open_path(path):
