@@ -35,8 +35,23 @@ def show():
 
 
 def hide():
-    if _window:
-        _window.hide()
+    """Take the window off the screen. In full screen it has to leave that first: macOS would go on showing the
+    window's Space without it, which is a black screen until the program ends."""
+    if not _window:
+        return
+    if _full_screen():
+        from PyObjCTools import AppHelper
+        _window.events.restored.clear()
+        AppHelper.callAfter(_window.native.toggleFullScreen_, None)
+        _window.events.restored.wait(3)
+    _window.hide()
+
+
+def _full_screen():
+    if not system.MAC:
+        return False
+    import AppKit
+    return bool(_window.native.styleMask() & AppKit.NSWindowStyleMaskFullScreen)
 
 
 def reload():
@@ -67,6 +82,8 @@ def run(url, background, busy, stop, ready=lambda: None):
 
     def closing():
         if not busy():
+            if system.MAC and not _full_screen():
+                _window.native.orderOut_(None)       # at once; hide() would only do it after stop()
             stop()
             return True
         threading.Thread(target=ask, daemon=True).start()     # this thread has to let go of the window first

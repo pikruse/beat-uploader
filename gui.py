@@ -19,6 +19,7 @@ src/daw/convert.py). Also its own queue.
 """
 
 import argparse
+import copy
 import itertools
 import json
 import os
@@ -31,8 +32,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from socketserver import TCPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from urllib.request import Request, urlopen
 
@@ -48,6 +48,7 @@ WORKER_JOIN_TIMEOUT = 20    # s to let a cancelled render/upload clean up on qui
 UPLOAD_DIR = None
 
 _jobs = {}                # id -> job dict (see _handle_submit)
+_running = set()          # ids of the jobs a worker is busy with right now
 _log_lines = []
 _lock = threading.Lock()
 _job_queue = queue.Queue()        # beats (render + upload, slow)
@@ -71,13 +72,69 @@ def _log(msg):
         del _log_lines[:-500]
 
 
-def _set_status(job_id, status):
-    with _lock:
-        _jobs[job_id]["status"] = status
-
-
 def _is_active(status):
     return not (status == "done" or status == "cancelled" or status.startswith("error"))
+
+
+def _set_status(job_id, status):
+    """How far a running job is. One you cancelled keeps saying "cancelling" until it has ended."""
+    with _lock:
+        if not _jobs[job_id].get("cancel"):
+            _jobs[job_id]["status"] = status
+
+
+def _take(job_id):
+    """The job a worker is about to do, or None if it was cancelled or cleared while it waited."""
+    with _lock:
+        job = _jobs.get(job_id)
+        if not job or not _is_active(job["status"]):
+            return None
+        _running.add(job_id)
+        return copy.deepcopy(job)
+
+
+def _let_go(job_id, status, **more):
+    """A worker is done with a job. If the cancel came too late to stop it, what happened still counts."""
+    with _lock:
+        _running.discard(job_id)
+        job = _jobs[job_id]
+        if job.get("cancel") and _is_active(status):
+            status = "cancelled"
+        job.update(more, status=status)
+        if job.get("cancel"):
+            job["note"] = "It was already done when you cancelled" if status == "done" else _left_behind(job)
+
+
+def _cancelled(job_id):
+    return bool(_jobs.get(job_id, {}).get("cancel"))        # gone if you cleared it from the list
+
+
+def _stopper(job_id):
+    """For the should_stop of whatever does the work: you cancelled this job, or you're quitting."""
+    return lambda: _stop.is_set() or _cancelled(job_id)
+
+
+def _cancel(job_ids):
+    """Jobs that wait end right here. One that's being worked on ends as soon as its worker can."""
+    with _lock:
+        for job_id in job_ids:
+            job = _jobs.get(job_id)
+            if job and _is_active(job["status"]) and not job.get("cancel"):
+                job["cancel"] = True
+                job["status"] = "cancelling" if job_id in _running else "cancelled"
+                if job["status"] == "cancelled":
+                    job["note"] = _left_behind(job)
+    _save_reels()
+
+
+def _left_behind(job):
+    """What a cancelled job had already put online, which only you can take down again."""
+    if job["kind"] == "reel" and job["posts"]:
+        names = [t[4] for t in _reel_targets(job) if t[0] in job["posts"]]
+        return f"Already on Buffer: {', '.join(names)}. Delete it there if you don't want it"
+    if job["kind"] == "beat" and job["bs_upload"] and job["beatstars_url"]:
+        return "It's already on BeatStars. Delete it there if you don't want it"
+    return None
 
 
 def _busy_count():
@@ -114,12 +171,11 @@ def _worker():
             job_id = _job_queue.get(timeout=0.5)
         except queue.Empty:
             continue
-        with _lock:
-            job = dict(_jobs[job_id])
-        if not _is_active(job["status"]):      # cleared/finished while queued
+        job = _take(job_id)
+        if not job:
             continue
+        stopping = _stopper(job_id)
         awake.on()
-        ran_any = True
         try:
             from src.pipeline import render_beat, upload_beat    # heavy import, deferred
             render = job.get("render")
@@ -135,7 +191,7 @@ def _worker():
                     has_link=bool(job["beatstars_url"] or job["bs_upload"]),
                     log=_log,
                     progress=lambda f: _set_status(job_id, f"rendering {int(f * 100)}%"),
-                    should_stop=_stop.is_set,
+                    should_stop=stopping,
                 )
                 with _lock:
                     _jobs[job_id]["render"] = render   # a retry can skip straight to upload
@@ -146,7 +202,7 @@ def _worker():
                 bs_url = upload_track(
                     job["path"], job["title"], bpm=render["bpm"], key=render["key"],
                     visibility=job["privacy"], tags=job["tags"], log=_log,
-                    should_stop=_stop.is_set)
+                    should_stop=stopping)
                 with _lock:
                     _jobs[job_id]["beatstars_url"] = bs_url   # a retry won't re-upload
                 job["beatstars_url"] = bs_url
@@ -166,21 +222,21 @@ def _worker():
                     delete_after_upload=job["delete_render"],
                     log=_log,
                     progress=lambda f: _set_status(job_id, f"uploading {int(f * 100)}%"),
-                    should_stop=_stop.is_set,
+                    should_stop=stopping,
                 )
-            with _lock:
-                _jobs[job_id]["status"] = "done"
-                _jobs[job_id]["url"] = url
+            _let_go(job_id, "done", url=url)
+            ran_any = True
             _remove_quietly(job["path"])           # the uploaded audio copy
             verb = "rendered" if job["skip_youtube"] else (
                 "scheduled" if job["publish_at"] else "uploaded")
             system.notify(f"✓ {job['title']} {verb}")
         except Exception as e:
-            if _stop.is_set():
-                _set_status(job_id, "cancelled")
+            if stopping():
+                _let_go(job_id, "cancelled")
                 _log(f"Cancelled: {job['title']}")
             else:
-                _set_status(job_id, f"error: {e}")
+                _let_go(job_id, f"error: {e}")
+                ran_any = True
                 _log(f"ERROR ({job['title']}): {e}")
                 system.notify(f"✗ {job['title']} failed: {e}")
 
@@ -320,7 +376,9 @@ def _load_reels():
         if not os.path.exists(job["path"]):
             _log(f"  can't resume {job.get('title')}: its video copy is gone")
             continue
-        if not job["status"].startswith("error"):
+        if job.get("cancel"):                          # by you: it must not go out after all
+            job["status"] = "cancelled"
+        elif not job["status"].startswith("error"):
             job["status"] = "queued"
         job_id = next(_job_ids)
         with _lock:
@@ -335,31 +393,29 @@ def _load_reels():
 def _upload_reel(job_id, awake):
     """Get the video into Buffer (or reuse a recent upload). True = ready to schedule."""
     import buffer_uploader as bu
-    with _lock:
-        job = json.loads(json.dumps(_jobs[job_id]))
-    if not _is_active(job["status"]):
+    job, stopping = _take(job_id), _stopper(job_id)
+    if not job:
         return False
     if job.get("asset_id") and time.time() - job["asset_at"] < ASSET_MAX_AGE:
-        _set_status(job_id, READY)
+        _let_go(job_id, READY)
         return True
     awake.on()
     try:
         org = bu.organization_id()
         _set_status(job_id, "uploading 0%")
         asset = bu.upload_video(
-            job["path"], org, log=_log, should_stop=_stop.is_set, filename=job["filename"],
+            job["path"], org, log=_log, should_stop=stopping, filename=job["filename"],
             progress=lambda f: _set_status(job_id, f"uploading {int(f * 100)}%"))
         _set_status(job_id, "Buffer processing")
-        asset_id = bu.wait_until_ready(asset, org, log=_log, should_stop=_stop.is_set)
-        with _lock:                  # a retry / later slot reuses the upload
-            _jobs[job_id].update(asset_id=asset_id, asset_at=time.time(), status=READY)
+        asset_id = bu.wait_until_ready(asset, org, log=_log, should_stop=stopping)
+        _let_go(job_id, READY, asset_id=asset_id, asset_at=time.time())       # a retry / later slot reuses the upload
         return True
     except Exception as e:
-        if _stop.is_set():
-            _set_status(job_id, "cancelled")
-            _log(f"Cancelled: {job['title']}")
+        if stopping():
+            _let_go(job_id, "cancelled" if _cancelled(job_id) else "queued")     # quitting: it goes on next time
+            _log(f"Cancelled: {job['title']}" if _cancelled(job_id) else f"Stopped for now: {job['title']}")
         else:
-            _set_status(job_id, f"error: {e}")
+            _let_go(job_id, f"error: {e}")
             _log(f"ERROR ({job['title']}): {e}")
             system.notify(f"✗ {job['title']} failed: {e}")
         return False
@@ -394,9 +450,10 @@ def _schedule_pass():
     for job_id, job in ready:
         if _stop.is_set():
             break
+        if not _take(job_id):                                  # cancelled since this pass started
+            continue
         if time.time() - job["asset_at"] > ASSET_MAX_AGE:      # Buffer drops old uploads
-            with _lock:
-                _jobs[job_id]["status"] = "queued"
+            _let_go(job_id, "queued")
             _reel_queue.put(job_id)
             continue
         blocked, errors = [], []
@@ -424,6 +481,8 @@ def _schedule_pass():
                 errors.append(problem)
                 pending = []
         for key, service, channel, ig_mode, name in pending:
+            if _cancelled(job_id):
+                break
             due = _buffer_time(dues[key])
             _set_status(job_id, f"scheduling {name}")
             try:
@@ -452,6 +511,10 @@ def _schedule_pass():
             _log(f"  {job['title']} → {name}{collab}: "
                  + ("draft saved" if job["draft"] else "scheduled " + due))
 
+        if _cancelled(job_id) and _pending_targets(job):
+            _let_go(job_id, "cancelled")
+            _log(f"Cancelled: {job['title']}")
+            continue
         if errors:
             status = "error: " + "; ".join(errors)
             _log(f"ERROR ({job['title']}): {'; '.join(errors)}")
@@ -471,8 +534,7 @@ def _schedule_pass():
                     " · ".join(t[4] for t in _reel_targets(job))
             _remove_quietly(job["path"])
             system.notify(f"✓ {job['title']} {'saved as drafts' if job['draft'] else 'scheduled'} on Buffer")
-        with _lock:
-            _jobs[job_id]["status"] = status
+        _let_go(job_id, status)
     _save_reels()
 
     if not full_channels:
@@ -497,6 +559,8 @@ def _reel_worker():
             job_id = _reel_queue.get(timeout=1)
         except queue.Empty:
             job_id = None
+        if _stop.is_set():
+            break
         if job_id is not None and _upload_reel(job_id, awake):
             next_pass = 0
         if not _reel_queue.empty():
@@ -529,9 +593,8 @@ def _project_worker():
             job_id = _project_queue.get(timeout=0.5)
         except queue.Empty:
             continue
-        with _lock:
-            job = dict(_jobs[job_id])
-        if not _is_active(job["status"]):
+        job = _take(job_id)
+        if not job:
             continue
         _set_status(job_id, "converting")
         try:
@@ -540,15 +603,15 @@ def _project_worker():
                 job["source"], job["save_to"], title=job["title"], pick=job["pick"],
                 extra=job["samples"], as_zip=job["as_zip"], log=_log,
                 progress=lambda f: _set_status(job_id, f"converting {int(f * 100)}%"),
-                should_stop=_stop.is_set)
-            with _lock:
-                _jobs[job_id].update(status="done", url=result["output"], result=result)
+                should_stop=_stopper(job_id))
+            _let_go(job_id, "done", url=result["output"], result=result)
             system.notify(f"✓ {job['title']} converted to {'Ableton Live' if result['to'] == 'live' else 'FL Studio'}")
         except Exception as e:
-            if _stop.is_set():
-                _set_status(job_id, "cancelled")
+            if _stopper(job_id)():
+                _let_go(job_id, "cancelled")
+                _log(f"Cancelled: {job['title']}")
             else:
-                _set_status(job_id, f"error: {_friendly(e)}")
+                _let_go(job_id, f"error: {_friendly(e)}")
                 _log(f"ERROR ({job['title']}): {_friendly(e)}")
                 system.notify(f"✗ {job['title']} failed: {_friendly(e)}")
 
@@ -577,6 +640,88 @@ def _open_result(job, what):
         _bad(f"nothing on this computer opens {os.path.splitext(path)[1]} files")
     if what != "open" and not system.show_path(path):
         _bad(f"look for it at {path}")
+
+
+# ── Signing in to YouTube and BeatStars ──────────────────────
+
+_signing_in = {}                   # "youtube" / "beatstars" -> {stop: Event, thread, url} while you're at it
+_sign_in_problem = {}              # ... -> why the last try didn't work
+
+
+def _accounts():
+    """What the page shows, asked every second, so this only looks at which files are there."""
+    def state(what, ready, signed_in):
+        now = "waiting" if what in _signing_in else "in" if os.path.exists(app.AUTH / signed_in) else "out"
+        return {"state": now if ready else "setup", "problem": _sign_in_problem.get(what, "") if now == "out" else ""}
+    return {"youtube": state("youtube", os.path.exists(app.AUTH / "client_secret.json"), "token.json"),
+            "beatstars": state("beatstars", True, "beatstars-cookies.json")}
+
+
+def _check_youtube():
+    """Ask Google whether the sign-in still works. It ends every 7 days while a Google project is in testing, and
+    you want to know when you press Upload, not when the video is done."""
+    from youtube_uploader import signed_in
+    try:
+        signed_in()
+    except Exception as e:             # offline, for example: an upload tries again
+        _log(f"  Couldn't check the YouTube sign-in: {e}")
+    return _accounts()
+
+
+def _sign_in(what):
+    """Start signing in. If that's going on already, only show YouTube's page again."""
+    with _lock:
+        going = _signing_in.get(what)
+        if not going:
+            going = _signing_in[what] = {"stop": threading.Event(), "url": None}
+            _sign_in_problem.pop(what, None)
+            going["thread"] = threading.Thread(target=_signing, args=(what, going), daemon=True)
+            going["thread"].start()
+        elif going["url"]:
+            system.open_url(going["url"])
+    return _accounts()
+
+
+def _signing(what, going):
+    problem = ""
+    try:
+        if what == "youtube":
+            from youtube_uploader import sign_in
+            sign_in(log=_log, should_stop=going["stop"].is_set, opened=lambda url: going.update(url=url))
+        else:
+            from beatstars_uploader import login
+            login(log=_log, should_stop=going["stop"].is_set)
+    except Exception as e:
+        if not going["stop"].is_set():
+            problem = str(e)
+            _log(f"  {'YouTube' if what == 'youtube' else 'BeatStars'}: {e}")
+    with _lock:
+        _sign_in_problem[what] = problem
+        del _signing_in[what]
+    if _window and not going["stop"].is_set():
+        _window.show()                 # you're in the browser now, so come back
+
+
+def _stop_signing_in(what, seconds=5):
+    with _lock:
+        going = _signing_in.get(what)
+    if going:
+        going["stop"].set()
+        going["thread"].join(seconds)
+
+
+def _sign_out(what):
+    _stop_signing_in(what)
+    if what == "youtube":
+        from youtube_uploader import sign_out
+        sign_out()
+    else:
+        from beatstars_uploader import BeatStarsError, disconnect
+        try:
+            disconnect()
+        except BeatStarsError as e:
+            _bad(str(e))
+    return _accounts()
 
 
 # ── Settings ─────────────────────────────────────────────────
@@ -627,8 +772,10 @@ def _save_youtube_client(body):
         ok = False
     if not ok:
         _bad("that isn't a Google client file for a desktop app")
+    _stop_signing_in("youtube")
     app.write_private(app.AUTH / "client_secret.json", body.decode())
     _remove_quietly(app.AUTH / "token.json")
+    _sign_in_problem.pop("youtube", None)
     return _settings()
 
 
@@ -679,6 +826,10 @@ def _shut_down():
             return
         _log("Shutting down")
         _stop.set()
+        for q in (_job_queue, _reel_queue, _project_queue):
+            q.put(None)                                # wake the ones that have nothing to do
+        for what in list(_signing_in):
+            _stop_signing_in(what)
         _server.shutdown()
         for worker, patience in _workers:
             worker.join(patience)
@@ -689,7 +840,7 @@ def _shut_down():
 
 
 def _quit():
-    """Quit without asking, even if something is still going."""
+    """Quit without asking, even if something is still going. The window goes first, because cleaning up can take a while."""
     if _window:
         _window.hide()
     _shut_down()
@@ -707,8 +858,11 @@ def _last_scheduled():
                  and (j["status"] == "done" or _is_active(j["status"]))]
     out = {"last": None, "source": None}
     try:
-        from youtube_uploader import last_scheduled_publish
-        yt = last_scheduled_publish(log=_log)
+        from youtube_uploader import SignInNeeded, last_scheduled_publish
+        try:
+            yt = last_scheduled_publish()
+        except SignInNeeded:
+            return {**out, "sign_in": True}
         if yt:
             cands.append((yt, "youtube"))
     except Exception as e:
@@ -725,18 +879,6 @@ def _last_scheduled():
 
 def _bad(msg):
     raise ValueError(msg)
-
-
-class Server(ThreadingHTTPServer):
-    daemon_threads = True
-    # On Windows this setting would let a second Runout take over the port of the first
-    allow_reuse_address = not system.WINDOWS
-
-    def server_bind(self):
-        """HTTPServer also looks up this computer's name on the network here, which makes macOS ask the
-        user about "devices on local networks"."""
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -795,6 +937,7 @@ class Handler(BaseHTTPRequestHandler):
                              for jid, j in _jobs.items()},
                     "log": list(_log_lines[-200:]),
                     "window": _ready.is_set(),
+                    "accounts": _accounts(),
                 }
             self._json(snapshot)
         elif path == "/api/last_scheduled":
@@ -824,6 +967,9 @@ class Handler(BaseHTTPRequestHandler):
         handle = {"/api/submit": self._handle_submit, "/api/submit_reel": self._handle_reel,
                   "/api/project/file": self._handle_project_file, "/api/submit_project": self._handle_project,
                   "/api/project/again": self._handle_project_again, "/api/open": self._handle_open,
+                  "/api/sign_in": lambda q, size: _sign_in(_account(q)), "/api/sign_out": lambda q, size: _sign_out(_account(q)),
+                  "/api/sign_in/cancel": lambda q, size: _stop_signing_in(_account(q)) or _accounts(),
+                  "/api/youtube/check": lambda q, size: _check_youtube(),
                   "/api/page": lambda q, size: _save_page(self._body(size), old="old" in q),
                   "/api/settings": lambda q, size: _save_settings(self._body(size)),
                   "/api/youtube_client": lambda q, size: _save_youtube_client(self._body(size))}.get(parsed.path)
@@ -845,6 +991,9 @@ class Handler(BaseHTTPRequestHandler):
             if _window:
                 _window.show()
             self._json({"ok": True})
+        elif parsed.path == "/api/cancel":
+            _cancel([int(i) for i in q.get("ids", "").split(",") if i.isdigit()])
+            self._json({"ok": True})
         elif parsed.path == "/api/retry":
             job_id = int(q.get("id", 0) or 0)
             with _lock:
@@ -852,7 +1001,7 @@ class Handler(BaseHTTPRequestHandler):
                 ok = bool(job) and (job["status"].startswith("error")
                                     or job["status"] == "cancelled")
                 if ok:
-                    job["status"] = "queued"
+                    job.update(status="queued", cancel=False, note=None)
             if ok:
                 (_reel_queue if job["kind"] == "reel" else _job_queue).put(job_id)
                 _log(f"Retrying: {job['title']}"
@@ -866,15 +1015,6 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=_learn_plugins, args=(q.get("folder", "").strip() or FL_PROJECTS,),
                                  daemon=True).start()
             self._json({"ok": not busy})
-        elif parsed.path == "/api/beatstars/login":
-            def run():
-                from beatstars_uploader import login
-                try:
-                    login(log=_log)
-                except Exception as e:
-                    _log(f"BeatStars login failed: {e}")
-            threading.Thread(target=run, daemon=True).start()
-            self._json({"ok": True})
         elif parsed.path == "/api/clear":   # drop finished jobs from the list
             with _lock:
                 for jid in [jid for jid, j in _jobs.items() if not _is_active(j["status"])]:
@@ -1020,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             if _is_active(job["status"]):
                 _bad("it's still converting")
-            job.update(samples=folders, status="queued", url=None, result=None)
+            job.update(samples=folders, status="queued", url=None, result=None, cancel=False)
         _project_queue.put(int(q["id"]))
         _log(f"Converting again: {job['title']}")
         return q["id"]
@@ -1130,6 +1270,11 @@ class Handler(BaseHTTPRequestHandler):
         return job_id
 
 
+def _account(q):
+    what = q.get("what")
+    return what if what in ("youtube", "beatstars") else _bad("no such account")
+
+
 def _folders(text):
     """Extra sample folders, one per line."""
     out = [os.path.expanduser(line.strip()) for line in text.splitlines() if line.strip()]
@@ -1157,9 +1302,9 @@ VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm", ".avi")
 
 _SNAPSHOT_KEYS = {
     "beat": ("kind", "status", "url", "filename", "title", "bpm", "producer",
-             "beatstars_url", "publish_at", "skip_youtube", "tags", "yt_title", "scheme", "bs_upload"),
+             "beatstars_url", "publish_at", "skip_youtube", "tags", "yt_title", "scheme", "bs_upload", "note"),
     "reel": ("kind", "status", "url", "filename", "title", "caption", "keyword",
-             "ig_mode", "collabs", "trial_delay", "yt_title", "publish_at", "channels", "draft"),
+             "ig_mode", "collabs", "trial_delay", "yt_title", "publish_at", "channels", "draft", "note"),
     "project": ("kind", "status", "url", "filename", "title", "as_zip", "result"),
 }
 
@@ -1205,16 +1350,15 @@ def main():
     for stream in (sys.stdout, sys.stderr):        # a Windows console can't print every character
         if stream:
             stream.reconfigure(errors="replace")
-    system.fix_webbrowser()
 
     try:
-        _server = Server(("127.0.0.1", args.port), Handler)
+        _server = system.LocalServer(("127.0.0.1", args.port), Handler)
     except OSError:
         if _show_running(args.port):
             return
-        _server = Server(("127.0.0.1", 0), Handler)      # something else has that port
+        _server = system.LocalServer(("127.0.0.1", 0), Handler)      # something else has that port
     url = f"http://127.0.0.1:{_server.server_port}"
-    server = threading.Thread(target=_server.serve_forever, daemon=True)
+    server = threading.Thread(target=_server.serve_forever, args=(0.1,), daemon=True)
     server.start()
     app.move_in(log=_log)
     if not args.no_window:

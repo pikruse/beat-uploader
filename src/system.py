@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import webbrowser
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 MAC, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 # Without this, every ffmpeg call would flash a console window on Windows
@@ -92,10 +94,17 @@ def open_url(url):
         webbrowser.open(url)
 
 
-def fix_webbrowser():
-    """The same detour for libraries that call webbrowser themselves (Google's sign-in)."""
-    if MAC:
-        webbrowser.register("macos-open", None, webbrowser.GenericBrowser(["/usr/bin/open", "%s"]), preferred=True)
+class LocalServer(ThreadingHTTPServer):
+    """A web server only this computer can reach."""
+    daemon_threads = True
+    # On Windows this setting would let a second Runout take over the port of the first
+    allow_reuse_address = not WINDOWS
+
+    def server_bind(self):
+        """HTTPServer also looks up this computer's name on the network here, which makes macOS ask the
+        user about "devices on local networks"."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 # ── Notifications ────────────────────────────────────────────

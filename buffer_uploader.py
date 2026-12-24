@@ -45,6 +45,10 @@ class BufferError(RuntimeError):
     pass
 
 
+class Cancelled(BufferError):
+    pass
+
+
 class LimitReached(BufferError):
     """The channel already has as many scheduled posts as the plan allows."""
 
@@ -83,9 +87,10 @@ def gql_value(v):
     raise TypeError(f"can't send {type(v).__name__} to GraphQL")
 
 
-def _request(method, url, body=None, headers=None, progress=None, base_offset=0, total=None):
+def _request(method, url, body=None, headers=None, progress=None, base_offset=0, total=None, should_stop=None):
     """One HTTPS request; *body* may be bytes or (file, length). Returns
-    (status, headers, body bytes). Reports bytes sent through *progress*."""
+    (status, headers, body bytes). Reports bytes sent through *progress*;
+    *should_stop* ends it halfway through a file."""
     u = urlparse(url)
     conn = http.client.HTTPSConnection(u.netloc, timeout=TIMEOUT)
     try:
@@ -103,6 +108,8 @@ def _request(method, url, body=None, headers=None, progress=None, base_offset=0,
         if fh is not None:
             sent = 0
             while sent < length:
+                if should_stop and should_stop():
+                    raise Cancelled("upload cancelled")
                 piece = fh.read(min(SEND_PIECE, length - sent))
                 if not piece:
                     raise BufferError("video file got shorter while uploading")
@@ -237,7 +244,7 @@ def upload_video(path, org_id, log=print, progress=None, should_stop=None, filen
     with open(path, "rb") as fh:
         if size <= SINGLE_UPLOAD_MAX:          # creation-with-upload, one request
             status, _, body = _request("POST", UPLOAD_URL, (fh, size), {**base, **octet},
-                                       progress=progress, total=size)
+                                       progress=progress, total=size, should_stop=should_stop)
             if status not in (200, 201):
                 raise BufferError(f"upload failed: HTTP {status} {body[:200]!r}")
             return _asset_from(body, "upload")
@@ -248,13 +255,11 @@ def upload_video(path, org_id, log=print, progress=None, should_stop=None, filen
         part_url = urljoin(UPLOAD_URL, headers["location"])
         offset = 0
         while offset < size:
-            if should_stop and should_stop():
-                raise BufferError("cancelled")
             n = min(CHUNK, size - offset)
             status, _, body = _request(
                 "PATCH", part_url, (fh, n),
                 {"Tus-Resumable": "1.0.0", "Upload-Offset": str(offset), **octet},
-                progress=progress, base_offset=offset, total=size)
+                progress=progress, base_offset=offset, total=size, should_stop=should_stop)
             offset += n
             if status == 200 or (status == 201 and offset >= size):
                 return _asset_from(body, "upload")
@@ -269,9 +274,11 @@ def wait_until_ready(asset, org_id, log=print, should_stop=None):
     while status == "processing":
         if waited > READY_TIMEOUT:
             raise BufferError("Buffer is still processing the video after 20 min")
-        if should_stop and should_stop():
-            raise BufferError("cancelled")
-        time.sleep(delay)
+        end = time.monotonic() + delay
+        while time.monotonic() < end:
+            if should_stop and should_stop():
+                raise Cancelled("cancelled")
+            time.sleep(0.2)
         waited += delay
         delay = min(delay * 2, 60)
         q = ("query { assets(input: {organizationId: %s, ids: [%s]}) "

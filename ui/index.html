@@ -38,6 +38,7 @@
   <div class="listHead" id="listHead" hidden>
     <span id="count"></span>
     <button id="addMore" class="text">Add more</button>
+    <button id="cancelAll" class="text" hidden>Cancel all</button>
     <button id="clearDone" class="text" hidden>Clear finished</button>
   </div>
   <ul id="queue" class="list"></ul>
@@ -68,6 +69,7 @@
     <h3>YouTube</h3>
     <p class="hint noYt">YouTube isn't set up, so beats are rendered and kept on this computer.</p>
     <div class="acts noYt"><button id="ytSetup">Set up YouTube</button></div>
+    <div class="account yt" data-account="youtube"></div>
     <label class="f yt">Tags for every beat<input id="tags" placeholder="trap, dark, ambient" autocomplete="off"></label>
     <label class="f yt">Visibility when a beat has no publish time<select id="privacy">
       <option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
@@ -75,9 +77,9 @@
 
   <section class="yt">
     <h3>BeatStars</h3>
+    <div class="account" data-account="beatstars"></div>
     <label class="c"><input type="checkbox" id="bsUpload" checked><span>Publish beats that have no link yet</span></label>
     <label class="f" id="defLinkField">Link for beats left blank<input id="defBeatstars" placeholder="Your store link"></label>
-    <div class="acts"><button id="bsConnect" title="Opens Chrome so you can log in">Connect BeatStars</button></div>
   </section>
 
   <section>
@@ -215,6 +217,7 @@
     </section>
     <section>
       <h3>YouTube</h3>
+      <div class="account" data-account="youtube"></div>
       <p class="hint" id="ytState"></p>
       <div class="acts"><button type="button" id="ytPick">Choose client file</button></div>
       <input type="file" id="ytFile" accept=".json,application/json" hidden>

@@ -1,4 +1,4 @@
-// Runout's page. Sections: helpers · theme and frame · beats · reels · projects · settings · server polling
+// Runout's page. Sections: helpers · accounts · theme and frame · beats · reels · projects · settings · server polling
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -29,6 +29,7 @@ const VIDEO_RE = /\.(mp4|mov|m4v|webm|avi)$/i;
 const URL_RE = /^https?:\/\/\S+$/i;
 const isActive = s => !(s === 'done' || s === 'cancelled' || /^error/.test(s));
 const canRetry = it => !!it.jobId && (/^error/.test(it.status) || it.status === 'cancelled');
+const canCancel = it => !!it.jobId && isActive(it.status) && it.status !== 'cancelling';
 const isWaiting = it => /^(waiting|queued|ready to schedule)/.test(it.status);
 const isWorking = it => it.jobId && isActive(it.status) && !isWaiting(it);
 
@@ -51,6 +52,42 @@ function say(text, bad = false) {
   updateLog();
 }
 window.addEventListener('error', e => say('Page error: ' + e.message, true));
+
+// ── Accounts: YouTube and BeatStars. The server says how they're doing, every second ──
+// state: setup (YouTube has no client file yet) · out · waiting (you're at it, in the browser) · in
+let accounts = { youtube: { state: 'setup' }, beatstars: { state: 'out' } };
+const ACCOUNTS = {
+  youtube: { name: 'YouTube', connect: 'Sign in to YouTube', on: 'Signed in', leave: 'Sign out', waiting: 'Waiting for you in the browser', again: 'Open the page again' },
+  beatstars: { name: 'BeatStars', connect: 'Connect BeatStars', on: 'Connected', leave: 'Disconnect', waiting: 'Waiting for you in the Chrome window. It closes by itself' },
+};
+function setAccounts(now) {
+  if (JSON.stringify(now) === JSON.stringify(accounts)) return;
+  accounts = now;
+  document.querySelectorAll('.account').forEach(box => {
+    const what = box.dataset.account, words = ACCOUNTS[what], { state, problem } = accounts[what];
+    const button = (textContent, run, className = '') => { const b = h('button', { type: 'button', textContent, className }); b.onclick = run; return b; };
+    const ask = path => () => account(path, what);
+    box.replaceChildren(...{
+      setup: [],
+      out: [problem ? h('p', { className: 'bad', textContent: problem }) : null, h('div', { className: 'acts' }, button(words.connect, ask('sign_in')))],
+      waiting: [h('p', { textContent: words.waiting }), h('div', { className: 'acts' }, words.again ? button(words.again, ask('sign_in')) : '', button('Cancel', ask('sign_in/cancel')))],
+      in: [h('p', { className: 'on' }, words.on, button(words.leave, ask('sign_out'), 'text'))],
+    }[state].filter(Boolean));
+  });
+}
+async function account(path, what) {
+  try { setAccounts(await post('/api/' + path, { what })); }
+  catch (e) { say(`${ACCOUNTS[what].name}: ${e.message}`, true); }
+}
+// Signs in if that's needed, and waits for it. false: it didn't happen, and the page says why
+async function signIn(what) {
+  if (accounts[what].state !== 'waiting') await account('sign_in', what);
+  say(what === 'youtube' ? 'Sign in to YouTube in your browser. Runout goes on when you\'re done' : 'Log in to BeatStars in the Chrome window. Runout goes on when you\'re done');
+  while (accounts[what].state === 'waiting') await new Promise(ok => setTimeout(ok, 300));
+  if (accounts[what].state === 'in') { say(`${ACCOUNTS[what].name} is connected`); return true; }
+  say(accounts[what].problem || `You're not signed in to ${ACCOUNTS[what].name}, so nothing was started`, true);
+  return false;
+}
 
 // ── Dates: <input type=datetime-local> wants local "YYYY-MM-DDTHH:MM" ──
 function toLocalInput(d) {
@@ -109,7 +146,7 @@ function updateFrame() {
   const { list, noun, empty, hint } = MODES[mode];
   const now = list.find(isWorking), sent = list.filter(it => it.jobId);
   const pending = list.filter(it => !it.jobId), queued = sent.filter(isWaiting);
-  const failed = sent.filter(canRetry), waiting = queued.filter(it => /^waiting/.test(it.status));
+  const failed = sent.filter(canRetry), onlyCancelled = failed.every(it => it.status === 'cancelled'), waiting = queued.filter(it => /^waiting/.test(it.status));
   let head, credit = '', facts = '', prompt = '';
   if (dragging) prompt = 'Let go to add';
   if (!list.length) {
@@ -133,7 +170,8 @@ function updateFrame() {
   } else if (queued.length) {
     head = 'Starting'; credit = `${plural(queued.length, noun)} queued`;
   } else if (failed.length) {
-    head = `${plural(failed.length, noun)} didn't finish`; credit = 'See what happened below, then retry';
+    head = `${plural(failed.length, noun)} ${onlyCancelled ? 'cancelled' : "didn't finish"}`;
+    credit = onlyCancelled ? 'Press Retry to start again' : 'See what happened below, then retry';
   } else {
     head = 'All done'; credit = plural(sent.length, noun);
   }
@@ -146,6 +184,7 @@ function updateFrame() {
   put('count', sent.length ? `${sent.filter(it => it.status === 'done').length} of ${list.length} done` : '');
   $('headline').className = head.length > 32 ? 'longer' : head.length > 19 ? 'long' : '';
   $('clearDone').hidden = !sent.some(it => !isActive(it.status));
+  $('cancelAll').hidden = sent.filter(canCancel).length < 2;
   $('frameBars').hidden = !now;
   if (now) setBars($('frameBars'), now);
 
@@ -274,6 +313,12 @@ function rowShell(it, list, noun, rerender) {
     x.onclick = () => { list.splice(list.indexOf(it), 1); rerender(); };
     top.append(name, it.statusBox, x);
   }
+  if (locked) {
+    const stop = h('button', { textContent: 'Cancel', ariaLabel: `Cancel ${it.title}` });
+    stop.onclick = () => cancel([it]);
+    it.fields.push(() => { stop.hidden = !canCancel(it); });
+    top.append(stop);
+  }
   if (canRetry(it)) {
     const b = h('button', { textContent: 'Retry', title: { Beat: 'Skips the render if it already finished', Reel: 'Only the platforms that failed' }[noun] || '' });
     b.onclick = () => it.isProject ? convertAgain(it) : retry(it, rerender);
@@ -283,6 +328,7 @@ function rowShell(it, list, noun, rerender) {
   return { top, locked };
 }
 function setNotes(it, notes) {
+  if (it.note) notes = [{ text: it.note, kind: 'warn' }, ...notes];
   if (/^error/.test(it.status)) notes = [{ text: it.status.replace(/^error: ?/, ''), kind: 'bad' }, ...notes];
   const key = JSON.stringify(notes);
   if (it.notesKey === key && it.notesBox.childElementCount === notes.length) return;
@@ -381,7 +427,7 @@ function itemFromServer(jid, j) {
     beatstars: j.beatstars_url || '', bsUpload: j.bs_upload, skip: j.skip_youtube, scheme: j.scheme,
     publishAt: j.publish_at ? toLocalInput(new Date(j.publish_at)) : '',
     tags: (j.tags || []).join(', '), ytTitle: j.yt_title || null,
-    jobId: jid, status: j.status, url: j.url,
+    jobId: jid, status: j.status, url: j.url, note: j.note,
   };
 }
 
@@ -482,9 +528,15 @@ $('schedAfter').onclick = async () => {
   if (!items.some(it => !it.jobId)) return say('Add beats first, then schedule them', true);
   const btn = $('schedAfter');
   btn.disabled = true;
-  say('Looking up your last scheduled video. The first time, Google asks you to allow it');
+  say('Looking up your last scheduled video');
   try {
-    const r = await (await fetch('/api/last_scheduled')).json();
+    const look = async () => (await fetch('/api/last_scheduled')).json();
+    let r = await look();
+    if (r.sign_in) {                         // or it may not read your schedule yet
+      if (!await signIn('youtube')) return;
+      r = await look();
+      if (r.sign_in) return say("Google didn't get your OK to see your videos. Sign in again and tick every box", true);
+    }
     if (!r.last) return say(r.error || 'Nothing is scheduled yet. Pick a first date, then Apply', !!r.error);
     const every = Math.max(1, Math.round(+$('schedEvery').value || 1));
     const d = new Date(r.last);
@@ -523,12 +575,21 @@ function blockedBy(list, problems) {
   return true;
 }
 
+// Signing in comes before the first render, while you're still here. YouTube's can have run out since last time
+async function ready(what) {
+  if (what === 'youtube') await account('youtube/check', what);
+  return accounts[what].state === 'in' || signIn(what);
+}
+
 $('start').onclick = async () => {
-  const pending = items.filter(it => !it.jobId);
+  let pending = items.filter(it => !it.jobId);
   if (!pending.length || blockedBy(pending, beatProblems)) return;
   const skip = skips(), bsUp = bsUploads(), defLink = $('defBeatstars').value.trim();
-  sending = true;
+  sending = true; updateButtons();
   try {
+    if (!skip && !await ready('youtube')) return;
+    if (bsUp && pending.some(it => !it.beatstars) && !await ready('beatstars')) return;
+    pending = pending.filter(it => items.includes(it));           // you can take some out meanwhile
     for (const it of pending) {
       await send(it, '/api/submit', {
         filename: it.name,
@@ -557,15 +618,18 @@ $('start').onclick = async () => {
 };
 
 async function retry(it, rerender) {
+  const beat = items.includes(it);
+  if (beat && !it.skip && !await ready('youtube')) return;
+  if (beat && it.bsUpload && !it.beatstars && !await ready('beatstars')) return;
   const resp = await fetch('/api/retry?id=' + it.jobId, { method: 'POST' }).catch(() => null);
-  if (resp && resp.ok) { it.status = 'queued'; rerender(); }
+  if (resp && resp.ok) { it.status = 'queued'; it.note = null; rerender(); }
   else say(`Couldn't retry "${it.title}"`, true);
 }
-
-$('bsConnect').onclick = async () => {
-  await fetch('/api/beatstars/login', { method: 'POST' }).catch(() => {});
-  say('Log in to BeatStars in the Chrome window. It closes itself once you\'re connected');
-};
+async function cancel(list) {
+  try { await post('/api/cancel', { ids: list.map(it => it.jobId).join() }); say(''); await poll(); }
+  catch (e) { say("Couldn't cancel: " + e.message, true); }
+}
+$('cancelAll').onclick = () => cancel(MODES[mode].list.filter(canCancel));
 
 // ═══════════════ Reels (Buffer → Instagram, TikTok, Shorts) ═══════════════
 const SERVICES = ['instagram', 'tiktok', 'youtube'];
@@ -739,7 +803,7 @@ function reelFromServer(jid, j) {
     keyword: j.keyword || '', channels: j.channels || {}, draft: j.draft,
     collabs: (j.collabs || []).map(c => '@' + c).join(', '), trialDelay: j.trial_delay || 0,
     publishAt: j.publish_at ? toLocalInput(new Date(j.publish_at)) : '',
-    jobId: jid, status: j.status, url: j.url,
+    jobId: jid, status: j.status, url: j.url, note: j.note,
   };
 }
 
@@ -1036,9 +1100,8 @@ const form = $('settingsForm');
 function showSettings(s) {
   me = s;
   document.body.classList.toggle('noYouTube', !me.youtube);
-  $('ytState').textContent = me.youtube ? 'Set up. Google asks you to sign in on the first upload. Choose another file to use a different Google project.'
-    : 'Uploads need a client file from your own Google Cloud project, set up once.';
-  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/runout#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
+  $('ytState').textContent = me.youtube ? 'Choose another file to use a different Google project.' : 'Uploads need a client file from your own Google Cloud project, set up once.';
+  if (!me.youtube) $('ytState').append(' ', h('a', { href: 'https://github.com/pikruse/runout/blob/main/docs/accounts.md#youtube', target: '_blank', rel: 'noopener', textContent: 'How to get one' }));
   $('ytPick').textContent = me.youtube ? 'Choose another file' : 'Choose client file';
   form.elements.buffer_key.placeholder = me.buffer ? 'Saved. Paste a new one to replace it' : '';
   syncBeats();
@@ -1067,7 +1130,7 @@ $('ytPick').onclick = () => $('ytFile').click();
 $('ytFile').onchange = async () => {
   const file = $('ytFile').files[0];
   $('ytFile').value = '';
-  try { if (file) showSettings(await post('/api/youtube_client', {}, file)); $('settingsNotice').textContent = ''; } catch (e) { settingsFailed(e); }
+  try { if (file) { showSettings(await post('/api/youtube_client', {}, file)); await poll(); } $('settingsNotice').textContent = ''; } catch (e) { settingsFailed(e); }
 };
 $('version').textContent = 'Runout ' + HERE.version;
 
@@ -1148,6 +1211,7 @@ $('quitNow').onclick = () => post('/api/quit', {});
 
 async function poll() {
   const data = await (await fetch('/api/jobs')).json();
+  setAccounts(data.accounts);
   const kinds = { beat: [items, itemFromServer, render], reel: [reels, reelFromServer, renderReels], project: [projects, projectFromServer, renderProjects] };
   const changed = new Set();
   for (const [id, j] of Object.entries(data.jobs)) {
@@ -1156,7 +1220,7 @@ async function poll() {
     if (!it) { it = fromServer(jid, j); list.push(it); }   // e.g. after a reload
     else if (j.status === it.status && j.url === it.url) continue;
     if (j.status === 'done' && it.status !== 'done') Scene.hit();
-    it.status = j.status; it.url = j.url;
+    it.status = j.status; it.url = j.url; it.note = j.note;
     if (j.kind === 'beat') { it.scheme = j.scheme; it.beatstars = j.beatstars_url || it.beatstars; }
     if (j.kind === 'project') it.result = j.result;
     changed.add(redraw);

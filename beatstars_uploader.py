@@ -8,6 +8,9 @@ logged in (auth/beatstars-profile in the app's data folder, see src/app.py).
 First run / when the login expires:
     python beatstars_uploader.py --login        # log in once in the window
 
+You log in yourself, in a plain Chrome window that nothing automates. The app only watches which
+page it's on, and keeps BeatStars' cookies once Studio is open.
+
 Manual upload:
     python beatstars_uploader.py --upload "NightDrive.mp3" --title NightDrive --bpm 140 --key Am
 
@@ -26,10 +29,13 @@ it — failures save a screenshot next to the app's log for debugging.
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import urlparse
+from urllib.request import urlopen
 
 from src import app
 from src.system import MAC, QUIET, WINDOWS
@@ -40,6 +46,7 @@ PROFILE = str(app.AUTH / "beatstars-profile")
 STATE = os.path.join(os.path.dirname(PROFILE), "beatstars-cookies.json")
 STUDIO = "https://studio.beatstars.com"
 TRACKS = f"{STUDIO}/content/tracks/uploaded"
+SHOP = "www.beatstars.com"
 
 # One Chrome per profile at a time (the GUI's login button vs. the worker)
 _profile_lock = threading.Lock()
@@ -50,7 +57,8 @@ class BeatStarsError(Exception):
 
 
 class BeatStarsLoginRequired(BeatStarsError):
-    pass
+    def __init__(self, why="BeatStars needs you to log in again. Connect it, then press Retry"):
+        super().__init__(why)
 
 
 class BeatStarsCancelled(BeatStarsError):
@@ -123,13 +131,14 @@ def key_option_values(key):
 # ── Browser helpers ──────────────────────────────────────────
 
 CHROME_APP = "Google Chrome"
-# Chrome flags Playwright normally adds that matter here: keep automation
+# Every Chrome on this profile needs these, or they couldn't read each other's cookies
+_FLAGS = [f"--user-data-dir={PROFILE}", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+          "--use-mock-keychain", "--disable-sync", "--hide-crash-restore-bubble"]
+# Chrome flags Playwright normally adds that matter for uploads: keep automation
 # visible to the site (we don't hide that it's automated) and don't throttle
 # a window that's minimized/off-screen.
-_BG_FLAGS = ["--enable-automation", "--no-first-run", "--no-default-browser-check",
-             "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-             "--disable-backgrounding-occluded-windows", "--password-store=basic",
-             "--use-mock-keychain", "--disable-sync"]
+_BG_FLAGS = ["--enable-automation", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+             "--disable-backgrounding-occluded-windows"]
 _procs = {}   # id(ctx) -> how to shut that Chrome down
 
 
@@ -138,6 +147,17 @@ def _free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _connect(p, port, seconds=15):
+    """Attach to the Chrome we started, over its localhost-only DevTools port."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            return p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        except Exception:                        # it isn't up yet
+            time.sleep(0.25)
+    raise BeatStarsError("couldn't start Chrome in the background")
 
 
 def _launch(p, hidden):
@@ -154,19 +174,13 @@ def _launch(p, hidden):
         # --no-startup-window: Chrome activates itself when its first window
         # appears, even under `open -g`. Starting window-less and creating the
         # window over DevTools as a *background* window avoids that entirely.
-        _start_chrome([f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
-                       "--remote-debugging-address=127.0.0.1", "--no-startup-window",
+        _start_chrome([f"--remote-debugging-port={port}", "--no-startup-window",
                        "--window-position=-3000,-3000", "--window-size=1400,950", *_BG_FLAGS])
-        browser = None
-        for _ in range(60):                      # wait for DevTools to come up
-            try:
-                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-                break
-            except Exception:
-                time.sleep(0.25)
-        if browser is None:
+        try:
+            browser = _connect(p, port)
+        except BeatStarsError:
             _kill_profile_chrome()
-            raise BeatStarsError("couldn't start Chrome in the background")
+            raise
         ctx = browser.contexts[0]
         try:
             bcdp = browser.new_browser_cdp_session()
@@ -199,17 +213,24 @@ def _launch(p, hidden):
 _chrome = None                 # Windows: the Chrome we started (a Mac finds it by its profile)
 
 
-def _start_chrome(args):
+def _start_chrome(args, front=False):
+    """Start Chrome on the BeatStars profile. One that a crash left behind has to go first: Chrome would hand
+    our window over to it, and the port we ask for would never open."""
     global _chrome
+    if _chrome_running():
+        _kill_profile_chrome()
+        _wait_until_closed()
+    args = [*_FLAGS, *args]
     if MAC:
-        started = subprocess.run(["open", "-g", "-n", "-a", CHROME_APP, "--args", *args], capture_output=True).returncode == 0
+        started = subprocess.run(["open", *([] if front else ["-g"]), "-n", "-a", CHROME_APP, "--args", *args], capture_output=True).returncode == 0
     else:
         homes = [os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
-        exe = next((p for p in (os.path.join(h, "Google", "Chrome", "Application", "chrome.exe") for h in homes) if os.path.isfile(p)), None)
+        exe = next((p for p in (os.path.join(h, "Google", "Chrome", "Application", "chrome.exe") for h in homes) if os.path.isfile(p)),
+                   shutil.which("google-chrome"))
         _chrome = subprocess.Popen([exe, *args]) if exe else None
         started = bool(exe)
     if not started:
-        raise BeatStarsError("BeatStars uploads need Google Chrome. Install it, then retry")
+        raise BeatStarsError("BeatStars needs Google Chrome. Install it, then try again")
 
 
 def _chrome_running():
@@ -225,12 +246,25 @@ def _kill_profile_chrome():
         _chrome.kill()
 
 
+def _wait_until_closed(seconds=10):
+    end = time.monotonic() + seconds
+    while _chrome_running():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.25)
+    return True
+
+
 def _close(ctx):
     """Shut down the Chrome behind ctx (whichever way it was launched)."""
     browser = _procs.pop(id(ctx), None)
     if browser is None:
         ctx.close()
         return
+    _close_browser(browser)
+
+
+def _close_browser(browser):
     try:
         browser.new_browser_cdp_session().send("Browser.close")
     except Exception:
@@ -239,11 +273,8 @@ def _close(ctx):
         browser.close()
     except Exception:
         pass
-    for _ in range(40):                          # make sure it's really gone
-        if not _chrome_running():
-            return
-        time.sleep(0.25)
-    _kill_profile_chrome()
+    if not _wait_until_closed():                 # make sure it's really gone
+        _kill_profile_chrome()
 
 
 def _save_cookies(ctx):
@@ -253,8 +284,44 @@ def _save_cookies(ctx):
         json.dump(cookies, f)
 
 
-def _logged_in(page):
-    return page.url.startswith(STUDIO) and "oauth" not in page.url and "login" not in page.url
+def connected():
+    """Did you log in, as far as we know? BeatStars can still have ended it: an upload finds that out."""
+    return os.path.exists(STATE)
+
+
+def disconnect():
+    """Forget the login, e.g. to use another account."""
+    if not _profile_lock.acquire(timeout=1):
+        raise BeatStarsError("A beat is going to BeatStars right now. Try again when that's done")
+    try:
+        _forget_login()
+        shutil.rmtree(PROFILE, ignore_errors=True)
+    finally:
+        _profile_lock.release()
+
+
+def _forget_login():
+    try:
+        os.remove(STATE)
+    except OSError:
+        pass
+
+
+def _in_studio(url):
+    return url.startswith(STUDIO) and "login" not in urlparse(url).path
+
+
+def _logged_in(page, seconds=20):
+    """Studio shows its own address for a moment before it sends you to the login, so wait for its Create Track
+    button. If that never comes but the address stays, assume BeatStars renamed the button."""
+    button = page.locator("button:has-text('Create Track')").first
+    for _ in range(seconds * 2):
+        if not _in_studio(page.url):
+            return False
+        if button.is_visible():
+            return True
+        page.wait_for_timeout(500)
+    return _in_studio(page.url)
 
 
 def _close_popups(page):
@@ -301,7 +368,7 @@ def _check_rejected(page):
     return body
 
 
-def _wait_processing(page, timeout_s=180, want_genre=False):
+def _wait_processing(page, check_stop, timeout_s=180, want_genre=False):
     """Wait for BeatStars' upload processing + metadata autofill to settle:
     no "Processing metadata"/"Uploading" for 3 checks in a row (and, if
     want_genre, a genre filled in). Returns True if it settled."""
@@ -309,6 +376,7 @@ def _wait_processing(page, timeout_s=180, want_genre=False):
     deadline = time.time() + timeout_s
     calm = 0
     while time.time() < deadline:
+        check_stop()
         body = _check_rejected(page)
         busy = "Processing metadata" in body or "Uploading" in body
         calm = 0 if busy else calm + 1
@@ -398,46 +466,87 @@ def _master_needs_file(page):
 
 # ── Public API ───────────────────────────────────────────────
 
-def login(log=print, timeout_s=1200):
-    """Open a visible Chrome on BeatStars Studio's login and wait for you."""
-    from playwright.sync_api import sync_playwright
-    with _profile_lock, sync_playwright() as p:
-        ctx = _launch(p, hidden=False)        # you need to see this one
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(TRACKS)        # not logged in → Studio redirects to its login
-        page.wait_for_timeout(4000)
-        if _logged_in(page):
-            _save_cookies(ctx)
-            log("  BeatStars already connected")
-            _close(ctx)
-            return True
-        log("  Log in to BeatStars in the Chrome window that just opened…")
-        deadline = time.time() + timeout_s
-        nudged = 0.0
+def _tabs(port):
+    """The addresses Chrome has open. Just a look from outside: nothing touches the pages."""
+    with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
+        return [t["url"] for t in json.load(r) if t["type"] == "page"]
+
+
+def login(log=print, should_stop=None, timeout_s=1200):
+    """Open Chrome on BeatStars' login and wait until you're in. Raises when it doesn't work out."""
+    if not _profile_lock.acquire(timeout=1):
+        raise BeatStarsError("A beat is going to BeatStars right now. Try again when that's done")
+    try:
+        os.makedirs(PROFILE, exist_ok=True)
+        port = _free_port()
+        _start_chrome([f"--remote-debugging-port={port}", "--window-size=1100,900", TRACKS], front=True)
+        log("  Log in to BeatStars in the Chrome window that just opened")
         try:
-            while time.time() < deadline:
-                if not ctx.pages:
-                    raise BeatStarsLoginRequired("login window was closed")
-                # Must wait via Playwright (not time.sleep) so it keeps
-                # processing browser events — otherwise page.url goes stale.
-                ctx.pages[-1].wait_for_timeout(2000)
-                if not ctx.pages:
-                    raise BeatStarsLoginRequired("login window was closed")
-                page = ctx.pages[-1]
-                if _logged_in(page):
-                    page.wait_for_timeout(2000)
-                    _save_cookies(ctx)
-                    log("  BeatStars connected")
-                    return True
-                # Landed on www.beatstars.com instead of Studio: hop over
-                # (Studio picks the fresh login up via its oauth redirect).
-                if "beatstars.com" in page.url and "oauth" not in page.url \
-                        and time.time() - nudged > 15:
-                    nudged = time.time()
-                    page.goto(TRACKS)
-            raise BeatStarsLoginRequired("timed out waiting for the BeatStars login")
+            _wait_for_login(port, should_stop or (lambda: False), timeout_s)
         finally:
-            _close(ctx)
+            if _chrome_running():
+                _kill_profile_chrome()
+        log("  BeatStars connected")
+        return True
+    finally:
+        _profile_lock.release()
+
+
+def _wait_for_login(port, should_stop, timeout_s):
+    start, opened, moved_on, studio_since = time.monotonic(), False, 0.0, None
+    while time.monotonic() - start < timeout_s:
+        if should_stop():
+            raise BeatStarsCancelled("login cancelled")
+        time.sleep(0.5)
+        try:
+            tabs = _tabs(port)
+        except (OSError, ValueError):              # Chrome is still starting, or gone
+            if opened or time.monotonic() - start > 30:
+                raise BeatStarsLoginRequired("The Chrome window was closed before BeatStars was connected" if opened
+                                             else "Chrome didn't start. Try again") from None
+            continue
+        opened = opened or bool(tabs)
+        if opened and not tabs:                    # on a Mac, Chrome keeps running without windows
+            raise BeatStarsLoginRequired("The Chrome window was closed before BeatStars was connected")
+        if any(_in_studio(url) for url in tabs):
+            studio_since = studio_since or time.monotonic()
+            if time.monotonic() - studio_since > 1.5 and _keep_login(port):      # not just passing through to the login
+                return
+            continue
+        studio_since = None
+        # Some logins end on www.beatstars.com. Studio has to be opened once for them to count there. Not while
+        # a tab is still on the login page: that would pull it away while you're typing.
+        if time.monotonic() - moved_on > 15 and any(urlparse(url).netloc == SHOP for url in tabs) \
+                and not any("oauth" in url for url in tabs):
+            moved_on = time.monotonic()
+            _open_studio(port)
+    raise BeatStarsLoginRequired("Nobody logged in to BeatStars for a while. Try again")
+
+
+def _keep_login(port):
+    """If Studio is really open, keep its cookies and close Chrome."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:                   # leaving this lets go of Chrome without closing it
+        try:
+            browser = _connect(p, port, seconds=5)
+            ctx = browser.contexts[0]
+            if not any(_in_studio(page.url) and _logged_in(page) for page in ctx.pages):
+                return False
+            ctx.pages[0].wait_for_timeout(1000)    # its last cookies
+            _save_cookies(ctx)
+        except Exception:                          # the window was closed, or its page changed, while we looked
+            return False
+        _close_browser(browser)
+        return True
+
+
+def _open_studio(port):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        try:
+            _connect(p, port, seconds=5).contexts[0].pages[-1].goto(TRACKS, wait_until="commit")
+        except Exception:                          # closed meanwhile; the next look finds out
+            pass
 
 
 def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
@@ -457,6 +566,8 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
         if should_stop and should_stop():
             raise BeatStarsCancelled("BeatStars upload cancelled")
 
+    if not connected():
+        raise BeatStarsLoginRequired()
     visibility = {"public": "PUBLIC", "unlisted": "UNLISTED", "private": "PRIVATE"}.get(
         visibility, "PUBLIC")
     upload_path, tmpdir = prepare_mp3(audio_path, title, log=log)
@@ -472,9 +583,8 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
                 page.goto(TRACKS, wait_until="domcontentloaded")
                 page.wait_for_timeout(4000)
                 if not _logged_in(page):
-                    raise BeatStarsLoginRequired(
-                        "BeatStars login needed — click 'Connect BeatStars' in the Beats tab "
-                        "(or run: python beatstars_uploader.py --login)")
+                    _forget_login()
+                    raise BeatStarsLoginRequired()
                 _close_popups(page)
                 check_stop()
 
@@ -484,10 +594,17 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
                 _close_popups(page)
                 page.locator(".cdk-overlay-container input.uppy-Dashboard-input").first \
                     .set_input_files(upload_path)
-                page.wait_for_url(re.compile(r"/content/tracks/(new|edit)/TK\d+"), timeout=120000)
-                track_num = re.search(r"TK(\d+)", page.url).group(1)
+                for _ in range(240):
+                    created = re.search(r"/content/tracks/(?:new|edit)/TK(\d+)", page.url)
+                    if created:
+                        break
+                    check_stop()
+                    page.wait_for_timeout(500)
+                else:
+                    raise BeatStarsError("BeatStars didn't take the audio file")
+                track_num = created.group(1)
                 log(f"  BeatStars: track TK{track_num} created, processing audio…")
-                _wait_processing(page)
+                _wait_processing(page, check_stop)
 
                 # If the first drop didn't land in the Master slot, add it there.
                 needs, row = _master_needs_file(page)
@@ -496,11 +613,11 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
                     page.wait_for_timeout(1500)
                     page.locator(".cdk-overlay-container input.uppy-Dashboard-input").first \
                         .set_input_files(upload_path)
-                    _wait_processing(page)
+                    _wait_processing(page, check_stop)
                     if _master_needs_file(page)[0]:
                         raise BeatStarsError("master mp3 didn't attach")
                 check_stop()
-                if not _wait_processing(page, timeout_s=90, want_genre=True):
+                if not _wait_processing(page, check_stop, timeout_s=90, want_genre=True):
                     log(f"  BeatStars: autofill left Genres empty — using '{genre}'")
                     _add_genre(page, genre)
                 check_stop()
@@ -578,7 +695,6 @@ def upload_track(audio_path, title, bpm=None, key=None, visibility="public",
                 _close(ctx)
     finally:
         if tmpdir:
-            import shutil
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 

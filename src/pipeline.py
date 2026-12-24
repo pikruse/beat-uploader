@@ -15,7 +15,7 @@ from src.audio import AudioAnalyzer
 from src.visualizer import create_icosphere
 from src.render import render_video
 from utils import generate_description, format_youtube_title, clean_producer
-from youtube_uploader import upload_video
+from youtube_uploader import sign_in, signed_in, upload_video
 
 
 def _unique_path(path):
@@ -198,6 +198,8 @@ def run_pipeline(
 
     Returns dict: {'output', 'url' (None if skipped), 'bpm', 'key', 'scheme'}.
     """
+    if not skip_youtube and not signed_in():
+        sign_in(log=log)                 # now, not when the render is done and nobody is looking
     render = render_beat(audio, title, producer=producer, bpm=bpm, key=key,
                          scheme=scheme, duration=duration, output=output,
                          workers=workers, log=log, progress=progress,
