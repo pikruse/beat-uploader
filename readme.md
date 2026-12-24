@@ -15,13 +15,13 @@ Runout does what comes after the beat is made. It's a free desktop app for Mac a
 
 ## Install
 
-Download the file for your computer from the [latest release](https://github.com/pikruse/runout/releases/latest).
+Click the file for your computer to download the newest version.
 
 | Your computer | Download | Needs |
 |---|---|---|
-| Mac with an M-series chip | `Runout-apple-silicon.pkg` | macOS 13.5 or newer |
-| Mac with an Intel chip | `Runout-intel.pkg` | macOS 13.5 or newer |
-| Windows | `Runout-Setup.exe` | Windows 10 or 11, 64-bit |
+| Mac with an M-series chip | [`Runout-apple-silicon.pkg`](https://github.com/pikruse/runout/releases/latest/download/Runout-apple-silicon.pkg) | macOS 13.5 or newer |
+| Mac with an Intel chip | [`Runout-intel.pkg`](https://github.com/pikruse/runout/releases/latest/download/Runout-intel.pkg) | macOS 13.5 or newer |
+| Windows | [`Runout-Setup.exe`](https://github.com/pikruse/runout/releases/latest/download/Runout-Setup.exe) | Windows 10 or 11, 64-bit |
 
 Not sure which Mac you have? Open the Apple menu and choose **About This Mac**. "Chip: Apple M…" means M-series.
 
@@ -330,8 +330,10 @@ GitHub builds all three installers on every pull request. It installs each one o
 through a beat in the window, renders two videos, converts a project both ways and quits.
 
 1. Set `VERSION` in `src/app.py` and merge.
-2. Push a tag with the same number: `git tag v1.0.0 && git push origin v1.0.0`.
-3. The installers land in a draft release. Check it, then click **Publish**.
+2. Push a tag with the same number: `git fetch && git tag v1.0.0 origin/main && git push origin v1.0.0`.
+3. The installers land in a draft release, which only you can see. Open
+   [Releases](https://github.com/pikruse/runout/releases), click the pencil on the draft, then **Publish release**.
+   From then on, the download links above lead to it.
 
 ### How rendering works (and why it's fast)
 
