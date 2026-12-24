@@ -5,3 +5,5 @@ auth/
 *.log
 .DS_Store
 output/
+build/
+dist/
